@@ -121,8 +121,18 @@ Stop-Service ssh-agent
 
 Keys can then be added through `ssh-add`,
 [KeePassXC's SSH Agent integration](https://keepassxc.org/docs/KeePassXC_UserGuide),
-or **Manage keys**. Lifetime constraints are supported. Confirm-before-use is
-rejected because this release has no confirmation UI.
+or **Manage keys**. Lifetime constraints (with an optional fallback
+`backend.default_lifetime`) and confirm-before-use prompts
+(`SSH_AGENT_CONSTRAIN_CONFIRM`, plus optional `backend.always_confirm`) are
+supported with a native Win32 Allow/Deny confirmation dialog showing inferred
+action details, caller attribution (OS-reported PID for OpenSSH Named Pipe;
+unverified window-associated PID for Pageant; transport only for Cygwin/MSYS2),
+and an auto-deny timeout. Unsupported key constraint extensions are rejected.
+
+> Note: The native Win32 confirmation dialog protects against unintended or
+> unattended background key use (such as background tools or coding agents),
+> but it does not establish physical user presence against a hostile process
+> running at the same Windows integrity level on the same desktop.
 
 ## Install
 
@@ -406,7 +416,6 @@ The current application does not provide:
 
 - Persistent private-key or passphrase storage
 - Automatic key reload after restarting the embedded backend
-- Confirm-before-use handling in the embedded backend
 - Configuration hot reload
 - Automatic updates inside the application
 - Authenticode signing

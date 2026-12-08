@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"testing"
@@ -19,7 +20,7 @@ func TestEmbeddedBackendCompositionIncludesAllInterfaces(t *testing.T) {
 		PageantEnabled: true,
 		CygwinEnabled:  true,
 	}
-	b, err := newBackend(runtimeConfig)
+	b, err := newBackend(context.Background(), runtimeConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +44,7 @@ func TestWindowsOpenSSHBackendDoesNotOwnOpenSSHPipe(t *testing.T) {
 		ConnectTimeout:  time.Second,
 		PageantEnabled:  true,
 	}
-	b, err := newBackend(runtimeConfig)
+	b, err := newBackend(context.Background(), runtimeConfig)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -11,27 +11,32 @@ import (
 )
 
 const (
-	settingsClass  = "OmniSSHAgentSettingsWindow"
-	idGroupCompat  = 2101
-	idPageant      = 2102
-	idCygwin       = 2103
-	idSocketLabel  = 2104
-	idSocket       = 2105
-	idBrowse       = 2106
-	idGroupBackend = 2107
-	idPipeLabel    = 2108
-	idPipe         = 2109
-	idTimeoutLabel = 2110
-	idTimeout      = 2111
-	idGroupApp     = 2112
-	idAutoStart    = 2113
-	idLogLabel     = 2114
-	idLogLevel     = 2115
-	idRestartNote  = 2116
-	idManageKeys   = 2117
-	idApply        = 2118
-	idBackendType  = 2119
-	idBackendNote  = 2120
+	settingsClass        = "OmniSSHAgentSettingsWindow"
+	idGroupCompat        = 2101
+	idPageant            = 2102
+	idCygwin             = 2103
+	idSocketLabel        = 2104
+	idSocket             = 2105
+	idBrowse             = 2106
+	idGroupBackend       = 2107
+	idPipeLabel          = 2108
+	idPipe               = 2109
+	idTimeoutLabel       = 2110
+	idTimeout            = 2111
+	idGroupApp           = 2112
+	idAutoStart          = 2113
+	idLogLabel           = 2114
+	idLogLevel           = 2115
+	idRestartNote        = 2116
+	idManageKeys         = 2117
+	idApply              = 2118
+	idBackendType        = 2119
+	idBackendNote        = 2120
+	idAlwaysConfirm      = 2121
+	idConfirmTimeoutLbl  = 2122
+	idConfirmTimeout     = 2123
+	idDefaultLifetimeLbl = 2124
+	idDefaultLifetime    = 2125
 )
 
 var logLevels = []string{"debug", "info", "warn", "error"}
@@ -50,31 +55,39 @@ const embeddedBackendNote = "Keys are held only in memory and are lost when Omni
 	`Embedded mode exposes \\.\pipe\openssh-ssh-agent; another agent must not own this pipe.`
 
 type settingsValues struct {
-	PageantEnabled bool
-	CygwinEnabled  bool
-	SocketPath     string
-	BackendType    string
-	Pipe           string
-	ConnectTimeout string
-	LogLevel       string
-	AutoStart      bool
+	PageantEnabled  bool
+	CygwinEnabled   bool
+	SocketPath      string
+	BackendType     string
+	Pipe            string
+	ConnectTimeout  string
+	AlwaysConfirm   bool
+	ConfirmTimeout  string
+	DefaultLifetime string
+	LogLevel        string
+	AutoStart       bool
 }
 
 type settingsDialog struct {
-	tray         *Tray
-	m            metrics
-	hwnd         uintptr
-	pageant      uintptr
-	cygwin       uintptr
-	socket       uintptr
-	backendType  uintptr
-	pipeLabel    uintptr
-	pipe         uintptr
-	timeoutLabel uintptr
-	timeout      uintptr
-	backendNote  uintptr
-	autoStart    uintptr
-	logLevel     uintptr
+	tray               *Tray
+	m                  metrics
+	hwnd               uintptr
+	pageant            uintptr
+	cygwin             uintptr
+	socket             uintptr
+	backendType        uintptr
+	pipeLabel          uintptr
+	pipe               uintptr
+	timeoutLabel       uintptr
+	timeout            uintptr
+	alwaysConfirm      uintptr
+	confirmTimeoutLbl  uintptr
+	confirmTimeout     uintptr
+	defaultLifetimeLbl uintptr
+	defaultLifetime    uintptr
+	backendNote        uintptr
+	autoStart          uintptr
+	logLevel           uintptr
 }
 
 func mergeSettings(cfg config.Config, v settingsValues) config.Config {
@@ -82,8 +95,14 @@ func mergeSettings(cfg config.Config, v settingsValues) config.Config {
 	cfg.Interfaces.Cygwin.Enabled = v.CygwinEnabled
 	cfg.Interfaces.Cygwin.SocketPath = strings.TrimSpace(v.SocketPath)
 	cfg.Backend.Type = strings.TrimSpace(v.BackendType)
-	cfg.Backend.Pipe = strings.TrimSpace(v.Pipe)
-	cfg.Backend.ConnectTimeout = strings.TrimSpace(v.ConnectTimeout)
+	if cfg.Backend.Type == config.BackendEmbedded {
+		cfg.Backend.AlwaysConfirm = v.AlwaysConfirm
+		cfg.Backend.ConfirmTimeout = strings.TrimSpace(v.ConfirmTimeout)
+		cfg.Backend.DefaultLifetime = strings.TrimSpace(v.DefaultLifetime)
+	} else {
+		cfg.Backend.Pipe = strings.TrimSpace(v.Pipe)
+		cfg.Backend.ConnectTimeout = strings.TrimSpace(v.ConnectTimeout)
+	}
 	cfg.Logging.Level = strings.ToLower(strings.TrimSpace(v.LogLevel))
 	return cfg
 }
@@ -121,7 +140,7 @@ var settingsDlg *settingsDialog
 func (d *settingsDialog) create(owner uintptr) error {
 	m := d.m
 	width := m.s(492)
-	height := m.s(546)
+	height := m.s(504)
 	hwnd, err := createPopup(settingsClass, "OmniSSHAgent Settings", width, height, owner, settingsCallback)
 	if err != nil {
 		return err
@@ -143,44 +162,47 @@ func (d *settingsDialog) create(owner uintptr) error {
 func (d *settingsDialog) createControls() error {
 	m := d.m
 	pad := m.s(12)
-	labelW := m.s(92)
+	groupW := m.s(468)
+	labelW := m.s(100)
+	labelH := m.s(18)
+	checkH := m.s(20)
 	editH := m.s(23)
 	btnW := m.s(88)
 	btnH := m.s(24)
-	innerX := pad + m.s(10)
-	innerW := m.s(448)
+	innerX := pad + m.s(12)
+	innerW := groupW - m.s(24)
 	editX := innerX + labelW
-	editW := innerW - labelW - m.s(96)
 	browseW := m.s(84)
+	editW := innerW - labelW - browseW - m.s(8)
 
 	compatTop := pad
-	compatH := m.s(118)
-	if _, err := d.child("Button", "Compatibility", bsGroupBox, 0, pad, compatTop, m.s(468), compatH, idGroupCompat); err != nil {
+	compatH := m.s(112)
+	if _, err := d.child("Button", "Compatibility", bsGroupBox, 0, pad, compatTop, groupW, compatH, idGroupCompat); err != nil {
 		return err
 	}
 	var err error
-	if d.pageant, err = d.child("Button", "Enable Pageant interface", bsAutoCheckBox|wsTabStop, 0, innerX, compatTop+m.s(22), innerW, editH, idPageant); err != nil {
+	if d.pageant, err = d.child("Button", "Enable Pageant interface", bsAutoCheckBox|wsTabStop, 0, innerX, compatTop+m.s(22), innerW, checkH, idPageant); err != nil {
 		return err
 	}
-	if d.cygwin, err = d.child("Button", "Enable Cygwin/MSYS2 interface", bsAutoCheckBox|wsTabStop, 0, innerX, compatTop+m.s(46), innerW, editH, idCygwin); err != nil {
+	if d.cygwin, err = d.child("Button", "Enable Cygwin/MSYS2 interface", bsAutoCheckBox|wsTabStop, 0, innerX, compatTop+m.s(46), innerW, checkH, idCygwin); err != nil {
 		return err
 	}
-	if _, err = d.child("Static", "Socket path:", 0, 0, innerX, compatTop+m.s(78), labelW, editH, idSocketLabel); err != nil {
+	if _, err = d.child("Static", "Socket path:", 0, 0, innerX, compatTop+m.s(76), labelW, labelH, idSocketLabel); err != nil {
 		return err
 	}
-	if d.socket, err = d.child("Edit", "", esAutoHScroll|wsTabStop, wsExClientEdge, editX, compatTop+m.s(74), editW, editH, idSocket); err != nil {
+	if d.socket, err = d.child("Edit", "", esAutoHScroll|wsTabStop, wsExClientEdge, editX, compatTop+m.s(73), editW, editH, idSocket); err != nil {
 		return err
 	}
-	if _, err = d.child("Button", "Browse...", bsPushButton|wsTabStop, 0, editX+editW+m.s(8), compatTop+m.s(74), browseW, btnH, idBrowse); err != nil {
+	if _, err = d.child("Button", "Browse...", bsPushButton|wsTabStop, 0, editX+editW+m.s(8), compatTop+m.s(72), browseW, btnH, idBrowse); err != nil {
 		return err
 	}
 
 	backendTop := compatTop + compatH + m.s(10)
-	backendH := m.s(174)
-	if _, err = d.child("Button", "Backend", bsGroupBox, 0, pad, backendTop, m.s(468), backendH, idGroupBackend); err != nil {
+	backendH := m.s(210)
+	if _, err = d.child("Button", "Backend", bsGroupBox, 0, pad, backendTop, groupW, backendH, idGroupBackend); err != nil {
 		return err
 	}
-	if _, err = d.child("Static", "Type:", 0, 0, innerX, backendTop+m.s(24), labelW, editH, 0); err != nil {
+	if _, err = d.child("Static", "Type:", 0, 0, innerX, backendTop+m.s(23), labelW, labelH, 0); err != nil {
 		return err
 	}
 	if d.backendType, err = d.child("ComboBox", "", cbsDropDownList|wsVScroll|wsTabStop, 0, editX, backendTop+m.s(20), m.s(220), m.s(100), idBackendType); err != nil {
@@ -189,31 +211,46 @@ func (d *settingsDialog) createControls() error {
 	for _, option := range backendOptions {
 		comboAdd(d.backendType, option.label)
 	}
-	if d.pipeLabel, err = d.child("Static", "Named pipe:", 0, 0, innerX, backendTop+m.s(52), labelW, editH, idPipeLabel); err != nil {
+	if d.pipeLabel, err = d.child("Static", "Named pipe:", 0, 0, innerX, backendTop+m.s(51), labelW, labelH, idPipeLabel); err != nil {
 		return err
 	}
 	if d.pipe, err = d.child("Edit", "", esAutoHScroll|wsTabStop, wsExClientEdge, editX, backendTop+m.s(48), innerW-labelW, editH, idPipe); err != nil {
 		return err
 	}
-	if d.timeoutLabel, err = d.child("Static", "Timeout:", 0, 0, innerX, backendTop+m.s(80), labelW, editH, idTimeoutLabel); err != nil {
+	if d.timeoutLabel, err = d.child("Static", "Timeout:", 0, 0, innerX, backendTop+m.s(79), labelW, labelH, idTimeoutLabel); err != nil {
 		return err
 	}
 	if d.timeout, err = d.child("Edit", "", esAutoHScroll|wsTabStop, wsExClientEdge, editX, backendTop+m.s(76), m.s(80), editH, idTimeout); err != nil {
 		return err
 	}
-	if d.backendNote, err = d.child("Static", "", 0, 0, innerX, backendTop+m.s(108), innerW, m.s(54), idBackendNote); err != nil {
+	if d.alwaysConfirm, err = d.child("Button", "Always confirm every signing request", bsAutoCheckBox|wsTabStop, 0, innerX, backendTop+m.s(106), innerW, checkH, idAlwaysConfirm); err != nil {
+		return err
+	}
+	if d.confirmTimeoutLbl, err = d.child("Static", "Confirm timeout:", 0, 0, innerX, backendTop+m.s(133), labelW, labelH, idConfirmTimeoutLbl); err != nil {
+		return err
+	}
+	if d.confirmTimeout, err = d.child("Edit", "", esAutoHScroll|wsTabStop, wsExClientEdge, editX, backendTop+m.s(130), m.s(80), editH, idConfirmTimeout); err != nil {
+		return err
+	}
+	if d.defaultLifetimeLbl, err = d.child("Static", "Default TTL:", 0, 0, editX+m.s(94), backendTop+m.s(133), m.s(70), labelH, idDefaultLifetimeLbl); err != nil {
+		return err
+	}
+	if d.defaultLifetime, err = d.child("Edit", "", esAutoHScroll|wsTabStop, wsExClientEdge, editX+m.s(168), backendTop+m.s(130), m.s(80), editH, idDefaultLifetime); err != nil {
+		return err
+	}
+	if d.backendNote, err = d.child("Static", "", 0, 0, innerX, backendTop+m.s(160), innerW, m.s(38), idBackendNote); err != nil {
 		return err
 	}
 
 	appTop := backendTop + backendH + m.s(10)
-	appH := m.s(96)
-	if _, err = d.child("Button", "Application", bsGroupBox, 0, pad, appTop, m.s(468), appH, idGroupApp); err != nil {
+	appH := m.s(102)
+	if _, err = d.child("Button", "Application", bsGroupBox, 0, pad, appTop, groupW, appH, idGroupApp); err != nil {
 		return err
 	}
-	if d.autoStart, err = d.child("Button", "Start with Windows", bsAutoCheckBox|wsTabStop, 0, innerX, appTop+m.s(22), innerW, editH, idAutoStart); err != nil {
+	if d.autoStart, err = d.child("Button", "Start with Windows", bsAutoCheckBox|wsTabStop, 0, innerX, appTop+m.s(22), innerW, checkH, idAutoStart); err != nil {
 		return err
 	}
-	if _, err = d.child("Static", "Log level:", 0, 0, innerX, appTop+m.s(50), labelW, editH, idLogLabel); err != nil {
+	if _, err = d.child("Static", "Log level:", 0, 0, innerX, appTop+m.s(50), labelW, labelH, idLogLabel); err != nil {
 		return err
 	}
 	if d.logLevel, err = d.child("ComboBox", "", cbsDropDownList|wsVScroll|wsTabStop, 0, editX, appTop+m.s(46), m.s(120), m.s(140), idLogLevel); err != nil {
@@ -222,21 +259,22 @@ func (d *settingsDialog) createControls() error {
 	for _, level := range logLevels {
 		comboAdd(d.logLevel, level)
 	}
-	if _, err = d.child("Static", "Interface and backend changes apply after restart.", 0, 0, innerX, appTop+m.s(74), innerW, editH, idRestartNote); err != nil {
+	if _, err = d.child("Static", "Interface and backend changes apply after restart.", 0, 0, innerX, appTop+m.s(76), innerW, labelH, idRestartNote); err != nil {
 		return err
 	}
 
 	buttonY := appTop + appH + m.s(12)
+	rightEdge := pad + groupW
 	if _, err = d.child("Button", "Manage keys...", bsPushButton|wsTabStop, 0, pad, buttonY, m.s(120), btnH, idManageKeys); err != nil {
 		return err
 	}
-	if _, err = d.child("Button", "OK", bsDefPushButton|wsTabStop, 0, m.s(216), buttonY, btnW, btnH, idOK); err != nil {
+	if _, err = d.child("Button", "OK", bsDefPushButton|wsTabStop, 0, rightEdge-3*btnW-m.s(16), buttonY, btnW, btnH, idOK); err != nil {
 		return err
 	}
-	if _, err = d.child("Button", "Cancel", bsPushButton|wsTabStop, 0, m.s(310), buttonY, btnW, btnH, idCancel); err != nil {
+	if _, err = d.child("Button", "Cancel", bsPushButton|wsTabStop, 0, rightEdge-2*btnW-m.s(8), buttonY, btnW, btnH, idCancel); err != nil {
 		return err
 	}
-	if _, err = d.child("Button", "Apply", bsPushButton|wsTabStop, 0, m.s(404), buttonY, btnW, btnH, idApply); err != nil {
+	if _, err = d.child("Button", "Apply", bsPushButton|wsTabStop, 0, rightEdge-btnW, buttonY, btnW, btnH, idApply); err != nil {
 		return err
 	}
 	return nil
@@ -275,6 +313,13 @@ func (d *settingsDialog) load() error {
 	comboSelect(d.backendType, backendSelected)
 	setWindowText(d.pipe, cfg.Backend.Pipe)
 	setWindowText(d.timeout, cfg.Backend.ConnectTimeout)
+	setChecked(d.alwaysConfirm, cfg.Backend.AlwaysConfirm)
+	confirmTimeout := cfg.Backend.ConfirmTimeout
+	if strings.TrimSpace(confirmTimeout) == "" {
+		confirmTimeout = config.DefaultConfirmTimeout.String()
+	}
+	setWindowText(d.confirmTimeout, confirmTimeout)
+	setWindowText(d.defaultLifetime, cfg.Backend.DefaultLifetime)
 	d.updateBackendControls()
 	level := strings.ToLower(cfg.Logging.Level)
 	selected := 1
@@ -303,14 +348,17 @@ func (d *settingsDialog) values() settingsValues {
 		level = logLevels[i]
 	}
 	return settingsValues{
-		PageantEnabled: isChecked(d.pageant),
-		CygwinEnabled:  isChecked(d.cygwin),
-		SocketPath:     windowText(d.socket),
-		BackendType:    backendType,
-		Pipe:           windowText(d.pipe),
-		ConnectTimeout: windowText(d.timeout),
-		LogLevel:       level,
-		AutoStart:      isChecked(d.autoStart),
+		PageantEnabled:  isChecked(d.pageant),
+		CygwinEnabled:   isChecked(d.cygwin),
+		SocketPath:      windowText(d.socket),
+		BackendType:     backendType,
+		Pipe:            windowText(d.pipe),
+		ConnectTimeout:  windowText(d.timeout),
+		AlwaysConfirm:   isChecked(d.alwaysConfirm),
+		ConfirmTimeout:  windowText(d.confirmTimeout),
+		DefaultLifetime: windowText(d.defaultLifetime),
+		LogLevel:        level,
+		AutoStart:       isChecked(d.autoStart),
 	}
 }
 
@@ -320,11 +368,16 @@ func (d *settingsDialog) updateBackendControls() {
 		embedded = backendOptions[i].value == config.BackendEmbedded
 	}
 	enabled := uintptr(1)
+	embeddedEnabled := uintptr(0)
 	if embedded {
 		enabled = 0
+		embeddedEnabled = 1
 	}
 	for _, control := range []uintptr{d.pipeLabel, d.pipe, d.timeoutLabel, d.timeout} {
 		enableWindow.Call(control, enabled)
+	}
+	for _, control := range []uintptr{d.alwaysConfirm, d.confirmTimeoutLbl, d.confirmTimeout, d.defaultLifetimeLbl, d.defaultLifetime} {
+		enableWindow.Call(control, embeddedEnabled)
 	}
 	note := ""
 	if embedded {

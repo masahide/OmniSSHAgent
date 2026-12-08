@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDefaultValidate(t *testing.T) {
@@ -59,6 +60,11 @@ func TestValidationFailures(t *testing.T) {
 		{"backend", func(c *Config) { c.Backend.Type = "local" }},
 		{"pipe", func(c *Config) { c.Backend.Pipe = "" }},
 		{"timeout", func(c *Config) { c.Backend.ConnectTimeout = "0s" }},
+		{"confirm_timeout_zero", func(c *Config) { c.Backend.Type = BackendEmbedded; c.Backend.ConfirmTimeout = "0s" }},
+		{"confirm_timeout_invalid", func(c *Config) { c.Backend.Type = BackendEmbedded; c.Backend.ConfirmTimeout = "nope" }},
+		{"confirm_timeout_too_large", func(c *Config) { c.Backend.Type = BackendEmbedded; c.Backend.ConfirmTimeout = "24h" }},
+		{"default_lifetime_zero", func(c *Config) { c.Backend.Type = BackendEmbedded; c.Backend.DefaultLifetime = "-5m" }},
+		{"default_lifetime_invalid", func(c *Config) { c.Backend.Type = BackendEmbedded; c.Backend.DefaultLifetime = "abc" }},
 		{"path", func(c *Config) { c.Interfaces.Cygwin.SocketPath = "relative" }},
 		{"level", func(c *Config) { c.Logging.Level = "trace" }},
 	}
@@ -92,5 +98,49 @@ func TestCreateDefaultDoesNotOverwrite(t *testing.T) {
 	data, _ := os.ReadFile(path)
 	if string(data) != "sentinel" {
 		t.Fatal("existing file overwritten")
+	}
+}
+
+func TestConfirmationAndLifetimeConfig(t *testing.T) {
+	cfg := Default()
+	cfg.Backend.Type = BackendEmbedded
+	cfg.Backend.AlwaysConfirm = true
+	cfg.Backend.ConfirmTimeout = "45s"
+	cfg.Backend.DefaultLifetime = "8h"
+	rt, err := Validate(cfg, `C:\cfg.toml`, `C:\logs`, `C:\Users\tester`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rt.AlwaysConfirm {
+		t.Fatal("expected AlwaysConfirm=true")
+	}
+	if rt.ConfirmTimeout != 45*time.Second {
+		t.Fatalf("confirm timeout = %s", rt.ConfirmTimeout)
+	}
+	if rt.DefaultLifetime != 8*time.Hour {
+		t.Fatalf("default lifetime = %s", rt.DefaultLifetime)
+	}
+
+	// Empty confirm_timeout falls back to default for backwards compatibility.
+	cfg.Backend.ConfirmTimeout = ""
+	cfg.Backend.DefaultLifetime = ""
+	rt, err = Validate(cfg, `C:\cfg.toml`, `C:\logs`, `C:\Users\tester`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rt.ConfirmTimeout != DefaultConfirmTimeout {
+		t.Fatalf("fallback confirm timeout = %s", rt.ConfirmTimeout)
+	}
+	if rt.DefaultLifetime != 0 {
+		t.Fatalf("expected zero default lifetime, got %s", rt.DefaultLifetime)
+	}
+
+	// External windows-openssh mode ignores invalid unused embedded fields.
+	extCfg := Default()
+	extCfg.Backend.Type = BackendWindowsOpenSSH
+	extCfg.Backend.ConfirmTimeout = "not-a-duration"
+	extCfg.Backend.DefaultLifetime = "-10s"
+	if _, err := Validate(extCfg, `C:\cfg.toml`, `C:\logs`, `C:\Users\tester`); err != nil {
+		t.Fatalf("external backend should ignore unused embedded fields: %v", err)
 	}
 }

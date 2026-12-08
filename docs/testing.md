@@ -82,6 +82,21 @@ Also verify all applicable behaviors:
 5. Start another agent that owns `\\.\pipe\openssh-ssh-agent` first, then start
    OmniSSHAgent and confirm its OpenSSH component is **Degraded** without
    stopping Pageant or Cygwin/MSYS2.
+6. Confirm-before-use and expiring keys:
+   - Run `ssh-add -c -t 60 C:\path\to\disposable-test-key` and verify Manage
+     keys displays `[confirm, expires in 1m]`.
+   - Trigger signing (`"hello" | ssh-keygen -Y sign -f C:\path\to\disposable-test-key.pub -n git`)
+     and verify **Deny** (and `Enter`/`Esc`) rejects signing, bare `a` does not
+     accidentally approve, **Allow** (enabled after the brief arm delay) signs,
+     and letting the countdown expire denies automatically.
+   - Verify locking the agent (`ssh-add -x`) immediately dismisses an open
+     confirmation prompt and invalidates the pending request.
+   - In KeePassXC, enable **Require user confirmation when this key is used**
+     and a lifetime on an SSH key entry, unlock the database, and verify
+     authentication prompts as expected.
+   - Note: While a confirmation prompt triggered over Pageant is open, the
+     Pageant message thread and calling Pageant client block for up to
+     `confirm_timeout` (capped at `10m`).
 
 Record these as manual E2E results; automated Go tests do not prove KeePassXC,
 GUI, real client authentication, or Windows sign-in behavior.

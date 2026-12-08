@@ -19,6 +19,8 @@ const (
 	BackendEmbedded       = "embedded"
 	DefaultBackendPipe    = "openssh-ssh-agent"
 	DefaultConnectTimeout = 5 * time.Second
+	DefaultConfirmTimeout = 60 * time.Second
+	MaxConfirmTimeout     = 10 * time.Minute
 )
 
 type Config struct {
@@ -30,9 +32,12 @@ type Config struct {
 }
 
 type BackendConfig struct {
-	Type           string `toml:"type"`
-	Pipe           string `toml:"pipe"`
-	ConnectTimeout string `toml:"connect_timeout"`
+	Type            string `toml:"type"`
+	Pipe            string `toml:"pipe"`
+	ConnectTimeout  string `toml:"connect_timeout"`
+	AlwaysConfirm   bool   `toml:"always_confirm,omitempty"`
+	ConfirmTimeout  string `toml:"confirm_timeout,omitempty"`
+	DefaultLifetime string `toml:"default_lifetime,omitempty"`
 }
 
 type InterfaceConfig struct {
@@ -63,6 +68,9 @@ type RuntimeConfig struct {
 	BackendType           string
 	BackendPipePath       string
 	ConnectTimeout        time.Duration
+	AlwaysConfirm         bool
+	ConfirmTimeout        time.Duration
+	DefaultLifetime       time.Duration
 	CygwinPath            string
 	PageantEnabled        bool
 	CygwinEnabled         bool
@@ -112,6 +120,8 @@ func Validate(cfg Config, configPath, logDirectory, userProfile string) (Runtime
 	}
 	var pipe string
 	timeout := DefaultConnectTimeout
+	confirmTimeout := DefaultConfirmTimeout
+	var defaultLifetime time.Duration
 	switch cfg.Backend.Type {
 	case BackendWindowsOpenSSH:
 		pipe = strings.TrimSpace(cfg.Backend.Pipe)
@@ -131,8 +141,22 @@ func Validate(cfg Config, configPath, logDirectory, userProfile string) (Runtime
 		timeout = parsed
 	case BackendEmbedded:
 		// The embedded backend always exposes the standard OpenSSH pipe and
-		// does not make outbound backend connections. These legacy fields are
+		// does not make outbound backend connections. External pipe fields are
 		// intentionally ignored so users can switch modes without erasing them.
+		if raw := strings.TrimSpace(cfg.Backend.ConfirmTimeout); raw != "" {
+			parsed, err := time.ParseDuration(raw)
+			if err != nil || parsed <= 0 || parsed > MaxConfirmTimeout {
+				return RuntimeConfig{}, fmt.Errorf("backend.confirm_timeout must be a positive duration up to %s", MaxConfirmTimeout)
+			}
+			confirmTimeout = parsed
+		}
+		if raw := strings.TrimSpace(cfg.Backend.DefaultLifetime); raw != "" {
+			parsed, err := time.ParseDuration(raw)
+			if err != nil || parsed <= 0 {
+				return RuntimeConfig{}, fmt.Errorf("backend.default_lifetime must be a positive duration")
+			}
+			defaultLifetime = parsed
+		}
 	case "":
 		fallthrough
 	default:
@@ -166,6 +190,9 @@ func Validate(cfg Config, configPath, logDirectory, userProfile string) (Runtime
 		BackendType:           cfg.Backend.Type,
 		BackendPipePath:       pipe,
 		ConnectTimeout:        timeout,
+		AlwaysConfirm:         cfg.Backend.AlwaysConfirm,
+		ConfirmTimeout:        confirmTimeout,
+		DefaultLifetime:       defaultLifetime,
 		CygwinPath:            filepath.Clean(cygwinPath),
 		PageantEnabled:        cfg.Interfaces.Pageant.Enabled,
 		CygwinEnabled:         cfg.Interfaces.Cygwin.Enabled,

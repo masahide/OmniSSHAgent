@@ -1,13 +1,17 @@
 package embedded
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/masahide/OmniSSHAgent/internal/backend"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 )
@@ -182,5 +186,369 @@ func TestBackendsDoNotShareKeys(t *testing.T) {
 	keys, err := second.List()
 	if err != nil || len(keys) != 0 {
 		t.Fatalf("new backend keys=%d err=%v", len(keys), err)
+	}
+}
+
+func TestConfirmBeforeUseAllowAndDeny(t *testing.T) {
+	var allow atomic.Bool
+	var lastReq backend.ConfirmRequest
+	var calls atomic.Int32
+	b, err := NewWithOptions(Options{
+		Confirmer: backend.ConfirmerFunc(func(_ context.Context, req backend.ConfirmRequest) (bool, error) {
+			calls.Add(1)
+			lastReq = req
+			return allow.Load(), nil
+		}),
+		ConfirmTimeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, private := newKey(t)
+	if err := b.Add(agent.AddedKey{
+		PrivateKey:       private,
+		Comment:          "work-key",
+		ConfirmBeforeUse: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	caller := backend.CallerInfo{Transport: "OpenSSH Pipe", PID: 9001, ProcessName: "ssh.exe"}
+	bound := b.WithCaller(caller)
+
+	allow.Store(false)
+	if _, err := bound.SignWithFlags(public, []byte("payload"), 0); !errors.Is(err, ErrConfirmDenied) {
+		t.Fatalf("expected ErrConfirmDenied, got %v", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("calls=%d, want 1", calls.Load())
+	}
+	if lastReq.Caller.PID != 9001 || lastReq.Key == nil || lastReq.Key.Comment != "work-key" {
+		t.Fatalf("unexpected confirm request: %+v", lastReq)
+	}
+
+	allow.Store(true)
+	sig, err := bound.SignWithFlags(public, []byte("payload"), 0)
+	if err != nil {
+		t.Fatalf("expected allowed signature, got %v", err)
+	}
+	if err := public.Verify([]byte("payload"), sig); err != nil {
+		t.Fatalf("verify signature: %v", err)
+	}
+}
+
+func TestAlwaysConfirmAndLockedSkipsPrompt(t *testing.T) {
+	var calls atomic.Int32
+	b, err := NewWithOptions(Options{
+		Confirmer: backend.ConfirmerFunc(func(_ context.Context, _ backend.ConfirmRequest) (bool, error) {
+			calls.Add(1)
+			return true, nil
+		}),
+		AlwaysConfirm: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, private := newKey(t)
+	if err := b.Add(agent.AddedKey{PrivateKey: private, Comment: "plain"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Sign(public, []byte("msg")); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected 1 confirmation call for always_confirm, got %d", calls.Load())
+	}
+
+	if err := b.Lock([]byte("secret")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Sign(public, []byte("msg")); err == nil {
+		t.Fatal("expected error while locked")
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("locked agent should not invoke confirmer, calls=%d", calls.Load())
+	}
+}
+
+func TestDefaultLifetimeAndMetadata(t *testing.T) {
+	b, err := NewWithOptions(Options{
+		Confirmer: backend.ConfirmerFunc(func(_ context.Context, _ backend.ConfirmRequest) (bool, error) {
+			return true, nil
+		}),
+		DefaultLifetime: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, private := newKey(t)
+	if err := b.Add(agent.AddedKey{
+		PrivateKey:       private,
+		Comment:          "ephemeral",
+		ConfirmBeforeUse: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := b.ListMetadata()
+	if err != nil || len(meta) != 1 {
+		t.Fatalf("meta=%d err=%v", len(meta), err)
+	}
+	if !meta[0].ConfirmBeforeUse || meta[0].ExpiresAt.IsZero() {
+		t.Fatalf("unexpected metadata: %+v", meta[0])
+	}
+	if err := b.Remove(meta[0].Key); err != nil {
+		t.Fatal(err)
+	}
+	meta, err = b.ListMetadata()
+	if err != nil || len(meta) != 0 {
+		t.Fatalf("expected empty metadata after remove, got %d err=%v", len(meta), err)
+	}
+}
+
+func TestExpiredKeyNeverPromptsOrSignsWithCustomClock(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	var prompts atomic.Int32
+	b, err := NewWithOptions(Options{
+		Confirmer: backend.ConfirmerFunc(func(_ context.Context, _ backend.ConfirmRequest) (bool, error) {
+			prompts.Add(1)
+			return true, nil
+		}),
+		Now: func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return now
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, private := newKey(t)
+	if err := b.Add(agent.AddedKey{
+		PrivateKey:       private,
+		Comment:          "short-lived",
+		LifetimeSecs:     3600, // far in future for real time.Now()
+		ConfirmBeforeUse: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Advance virtual clock past expiry before real wall-clock expires keyring.
+	mu.Lock()
+	now = now.Add(3600 * time.Second)
+	mu.Unlock()
+
+	if _, err := b.SignWithFlags(public, []byte("msg"), 0); err == nil {
+		t.Fatal("expected expired key signing to fail")
+	}
+	// Repeat sign attempt: must still fail and must NOT bypass confirm!
+	if _, err := b.SignWithFlags(public, []byte("msg"), 0); err == nil {
+		t.Fatal("expected second sign attempt on expired key to fail")
+	}
+	if prompts.Load() != 0 {
+		t.Fatalf("expired key should never invoke confirmer, prompts=%d", prompts.Load())
+	}
+	keys, err := b.List()
+	if err != nil || len(keys) != 0 {
+		t.Fatalf("expected expired key to be pruned from List(), got %d err=%v", len(keys), err)
+	}
+}
+
+func TestSignersEnforceConfirmationAndExpiry(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	var allow atomic.Bool
+	var prompts atomic.Int32
+	b, err := NewWithOptions(Options{
+		Confirmer: backend.ConfirmerFunc(func(_ context.Context, _ backend.ConfirmRequest) (bool, error) {
+			prompts.Add(1)
+			return allow.Load(), nil
+		}),
+		Now: func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return now
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, private := newKey(t)
+	if err := b.Add(agent.AddedKey{
+		PrivateKey:       private,
+		Comment:          "signer-test",
+		LifetimeSecs:     60,
+		ConfirmBeforeUse: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	signers, err := b.WithCaller(backend.CallerInfo{
+		Transport: "OpenSSH Pipe",
+		PID:       77,
+		PIDSource: backend.PIDSourceOpenSSHPipeOS,
+	}).Signers()
+	if err != nil || len(signers) != 1 {
+		t.Fatalf("signers=%d err=%v", len(signers), err)
+	}
+
+	allow.Store(false)
+	if _, err := signers[0].Sign(rand.Reader, []byte("hello")); !errors.Is(err, ErrConfirmDenied) {
+		t.Fatalf("expected ErrConfirmDenied via Signers(), got %v", err)
+	}
+	allow.Store(true)
+	if _, err := signers[0].Sign(rand.Reader, []byte("hello")); err != nil {
+		t.Fatalf("expected allowed signature via Signers(), got %v", err)
+	}
+	if prompts.Load() != 2 {
+		t.Fatalf("expected 2 confirmation calls, got %d", prompts.Load())
+	}
+
+	// Advance past expiry: retained signer must fail without prompting.
+	clockMu.Lock()
+	now = now.Add(60 * time.Second)
+	clockMu.Unlock()
+	if _, err := signers[0].Sign(rand.Reader, []byte("after-expiry")); err == nil {
+		t.Fatal("expected expired retained signer to fail")
+	}
+	if prompts.Load() != 2 {
+		t.Fatalf("expired retained signer should not prompt, prompts=%d", prompts.Load())
+	}
+}
+
+func TestConfirmationRespectsLifecycleCancelAndRemoveNil(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	b, err := NewWithOptions(Options{
+		Context: ctx,
+		Confirmer: backend.ConfirmerFunc(func(c context.Context, _ backend.ConfirmRequest) (bool, error) {
+			close(started)
+			<-c.Done()
+			return false, c.Err()
+		}),
+		ConfirmTimeout: 30 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Remove(nil); err == nil {
+		t.Fatal("expected Remove(nil) to return error without panicking")
+	}
+
+	public, private := newKey(t)
+	if err := b.Add(agent.AddedKey{PrivateKey: private, ConfirmBeforeUse: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, signErr := b.Sign(public, []byte("data"))
+		errCh <- signErr
+	}()
+	<-started
+	cancel()
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("confirmation did not unblock on lifecycle cancel")
+	}
+}
+
+func TestConcurrentAddSignAndListMetadata(t *testing.T) {
+	b, err := NewWithOptions(Options{
+		Confirmer: backend.ConfirmerFunc(func(_ context.Context, _ backend.ConfirmRequest) (bool, error) {
+			return false, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, private := newKey(t)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 25; j++ {
+				_ = b.Add(agent.AddedKey{PrivateKey: private, ConfirmBeforeUse: true})
+				_, _ = b.ListMetadata()
+				if sig, err := b.Sign(public, []byte("concurrent")); err == nil && sig != nil {
+					t.Errorf("confirm-protected key signed without approval")
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func TestLateApprovalAfterTimeoutIsRejected(t *testing.T) {
+	b, err := NewWithOptions(Options{
+		Confirmer: backend.ConfirmerFunc(func(ctx context.Context, _ backend.ConfirmRequest) (bool, error) {
+			<-ctx.Done()
+			// Simulate a buggy/late UI returning allowed=true after deadline expiry.
+			return true, nil
+		}),
+		ConfirmTimeout: 25 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, private := newKey(t)
+	if err := b.Add(agent.AddedKey{PrivateKey: private, ConfirmBeforeUse: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Sign(public, []byte("late")); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded for late approval, got %v", err)
+	}
+}
+
+func TestLockUnlockInvalidatesOutstandingConfirmation(t *testing.T) {
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	b, err := NewWithOptions(Options{
+		Confirmer: backend.ConfirmerFunc(func(ctx context.Context, _ backend.ConfirmRequest) (bool, error) {
+			close(started)
+			<-ctx.Done()
+			close(canceled)
+			// Even if the UI raced and returned allowed=true, it must be rejected.
+			return true, nil
+		}),
+		ConfirmTimeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, private := newKey(t)
+	if err := b.Add(agent.AddedKey{PrivateKey: private, ConfirmBeforeUse: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, signErr := b.Sign(public, []byte("data"))
+		errCh <- signErr
+	}()
+	<-started
+
+	// Locking must immediately cancel the active confirmation prompt.
+	if err := b.Lock([]byte("pw")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-canceled:
+	case <-time.After(1 * time.Second):
+		t.Fatal("Lock() did not immediately cancel the active confirmation prompt")
+	}
+	if err := b.Unlock([]byte("pw")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := <-errCh; err == nil {
+		t.Fatal("expected confirmation predating Lock/Unlock to be invalidated")
 	}
 }

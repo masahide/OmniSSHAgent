@@ -93,6 +93,7 @@ func (c *Component) Start(ctx context.Context) (resultErr error) {
 
 func (c *Component) handle(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
+	caller := callerFromPipe(conn)
 	stopCloser := make(chan struct{})
 	closerDone := make(chan struct{})
 	go func() {
@@ -104,12 +105,30 @@ func (c *Component) handle(ctx context.Context, conn net.Conn) {
 		}
 	}()
 
-	err := agent.ServeAgent(c.backend, conn)
+	err := agent.ServeAgent(backend.WithCaller(c.backend, caller), conn)
 	close(stopCloser)
 	<-closerDone
 	if err != nil && !errors.Is(err, io.EOF) && ctx.Err() == nil && c.logger != nil {
 		c.logger.Warn("OpenSSH Named Pipe client request failed", "error", err)
 	}
+}
+
+func callerFromPipe(conn net.Conn) backend.CallerInfo {
+	caller := backend.CallerInfo{Transport: "OpenSSH Pipe", PIDSource: backend.PIDSourceNone}
+	fdConn, ok := conn.(interface{ Fd() uintptr })
+	if !ok {
+		return caller
+	}
+	handle := fdConn.Fd()
+	if handle == 0 {
+		return caller
+	}
+	var pid uint32
+	if err := windows.GetNamedPipeClientProcessId(windows.Handle(handle), &pid); err == nil && pid != 0 {
+		caller.PID = pid
+		caller.PIDSource = backend.PIDSourceOpenSSHPipeOS
+	}
+	return caller
 }
 
 func pipeSecurityDescriptor() (string, error) {

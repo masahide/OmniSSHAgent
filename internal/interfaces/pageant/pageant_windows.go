@@ -37,24 +37,25 @@ const (
 )
 
 var (
-	kernel32              = windows.NewLazySystemDLL("kernel32.dll")
-	user32                = windows.NewLazySystemDLL("user32.dll")
-	procGetModuleHandle   = kernel32.NewProc("GetModuleHandleW")
-	procOpenFileMapping   = kernel32.NewProc("OpenFileMappingW")
-	procMapViewOfFile     = kernel32.NewProc("MapViewOfFile")
-	procUnmapViewOfFile   = kernel32.NewProc("UnmapViewOfFile")
-	procRegisterClass     = user32.NewProc("RegisterClassExW")
-	procCreateWindow      = user32.NewProc("CreateWindowExW")
-	procFindWindow        = user32.NewProc("FindWindowW")
-	procDestroyWindow     = user32.NewProc("DestroyWindow")
-	procDefWindowProc     = user32.NewProc("DefWindowProcW")
-	procGetMessage        = user32.NewProc("GetMessageW")
-	procTranslateMessage  = user32.NewProc("TranslateMessage")
-	procDispatchMessage   = user32.NewProc("DispatchMessageW")
-	procPostThreadMessage = user32.NewProc("PostThreadMessageW")
-	pageantMu             sync.Mutex
-	active                *Component
-	wndProcCallback       = windows.NewCallback(windowProc)
+	kernel32                  = windows.NewLazySystemDLL("kernel32.dll")
+	user32                    = windows.NewLazySystemDLL("user32.dll")
+	procGetModuleHandle       = kernel32.NewProc("GetModuleHandleW")
+	procOpenFileMapping       = kernel32.NewProc("OpenFileMappingW")
+	procMapViewOfFile         = kernel32.NewProc("MapViewOfFile")
+	procUnmapViewOfFile       = kernel32.NewProc("UnmapViewOfFile")
+	procRegisterClass         = user32.NewProc("RegisterClassExW")
+	procCreateWindow          = user32.NewProc("CreateWindowExW")
+	procFindWindow            = user32.NewProc("FindWindowW")
+	procDestroyWindow         = user32.NewProc("DestroyWindow")
+	procDefWindowProc         = user32.NewProc("DefWindowProcW")
+	procGetMessage            = user32.NewProc("GetMessageW")
+	procTranslateMessage      = user32.NewProc("TranslateMessage")
+	procDispatchMessage       = user32.NewProc("DispatchMessageW")
+	procPostThreadMessage     = user32.NewProc("PostThreadMessageW")
+	procGetWindowThreadProcID = user32.NewProc("GetWindowThreadProcessId")
+	pageantMu                 sync.Mutex
+	active                    *Component
+	wndProcCallback           = windows.NewCallback(windowProc)
 )
 
 type copyDataStruct struct {
@@ -195,7 +196,7 @@ func windowProc(window uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			}
 		}()
 		raw := memoryAt(lParam, int(unsafe.Sizeof(copyDataStruct{})))
-		if err := c.handle((*copyDataStruct)(unsafe.Pointer(&raw[0]))); err != nil {
+		if err := c.handleWithSender((*copyDataStruct)(unsafe.Pointer(&raw[0])), wParam); err != nil {
 			if c.logger != nil {
 				c.logger.Warn("Pageant request failed", "error", err)
 			}
@@ -211,6 +212,10 @@ func windowProc(window uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 }
 
 func (c *Component) handle(data *copyDataStruct) error {
+	return c.handleWithSender(data, 0)
+}
+
+func (c *Component) handleWithSender(data *copyDataStruct, senderHWND uintptr) error {
 	if data == nil || data.Data != copyDataID {
 		return errors.New("invalid WM_COPYDATA identifier")
 	}
@@ -253,8 +258,12 @@ func (c *Component) handle(data *copyDataStruct) error {
 		return fmt.Errorf("invalid SSH agent message length %d", length)
 	}
 	request := append([]byte(nil), mapped[:length+4]...)
+	targetBackend := c.backend
+	if _, aware := c.backend.(backend.CallerAwareBackend); aware {
+		targetBackend = backend.WithCaller(c.backend, callerFromWindow(senderHWND))
+	}
 	var response bytes.Buffer
-	err = agent.ServeAgent(c.backend, struct {
+	err = agent.ServeAgent(targetBackend, struct {
 		io.Reader
 		io.Writer
 	}{bytes.NewReader(request), &response})
@@ -268,6 +277,20 @@ func (c *Component) handle(data *copyDataStruct) error {
 	}
 	copy(mapped, response.Bytes())
 	return nil
+}
+
+func callerFromWindow(hwnd uintptr) backend.CallerInfo {
+	caller := backend.CallerInfo{Transport: "Pageant", PIDSource: backend.PIDSourceNone}
+	if hwnd == 0 {
+		return caller
+	}
+	var pid uint32
+	procGetWindowThreadProcID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	if pid != 0 {
+		caller.PID = pid
+		caller.PIDSource = backend.PIDSourcePageantWindowUnverified
+	}
+	return caller
 }
 
 func windowsError(err error) error {
