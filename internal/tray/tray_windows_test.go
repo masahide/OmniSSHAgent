@@ -35,6 +35,7 @@ func TestRequiredMenu(t *testing.T) {
 		"Open configuration",
 		"Open configuration directory",
 		"Open log directory",
+		"Manage keys",
 		"Settings",
 		"Enable Pageant interface",
 		"Enable Cygwin/MSYS2 interface",
@@ -67,6 +68,7 @@ func TestCommandsAndShutdownRejection(t *testing.T) {
 	oldLoadBooleanSettings := loadBooleanSettings
 	oldToggleBooleanSetting := toggleBooleanSetting
 	oldOpenSettings := openSettingsDialog
+	oldOpenKeys := openKeysDialog
 	defer func() {
 		openPath = oldOpenPath
 		openConfiguration = oldOpenConfiguration
@@ -76,8 +78,11 @@ func TestCommandsAndShutdownRejection(t *testing.T) {
 		loadBooleanSettings = oldLoadBooleanSettings
 		toggleBooleanSetting = oldToggleBooleanSetting
 		openSettingsDialog = oldOpenSettings
+		openKeysDialog = oldOpenKeys
 	}()
 	openSettingsDialog = func(*Tray) {}
+	keysOpened := 0
+	openKeysDialog = func(*Tray) { keysOpened++ }
 	var opened []string
 	openPath = func(path string) error { opened = append(opened, path); return nil }
 	openConfiguration = func(path string) error { opened = append(opened, path); return nil }
@@ -114,6 +119,10 @@ func TestCommandsAndShutdownRejection(t *testing.T) {
 	tray.command(menuOpenConfig)
 	tray.command(menuOpenConfigDir)
 	tray.command(menuOpenLogDir)
+	tray.command(menuManageKeys)
+	if keysOpened != 1 {
+		t.Fatalf("keysOpened=%d, want 1", keysOpened)
+	}
 	tray.command(menuSettings)
 	tray.command(menuPageant)
 	tray.command(menuCygwin)
@@ -142,6 +151,10 @@ func TestCommandsAndShutdownRejection(t *testing.T) {
 		t.Fatalf("opened=%v, want %v", opened, wantOpened)
 	}
 	tray.shuttingDown = true
+	tray.command(menuManageKeys)
+	if keysOpened != 1 {
+		t.Fatalf("manage keys command accepted during shutdown: keysOpened=%d", keysOpened)
+	}
 	tray.command(menuQuit)
 	select {
 	case <-quit:

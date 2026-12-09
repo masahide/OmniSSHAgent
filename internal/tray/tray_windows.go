@@ -64,6 +64,7 @@ const (
 	menuCygwin         = 1007
 	menuAutoStart      = 1008
 	menuQuit           = 1009
+	menuManageKeys     = 1010
 	smCXSmallIcon      = 49
 	smCYSmallIcon      = 50
 	lrDefaultColor     = 0
@@ -112,6 +113,7 @@ var (
 	loadBooleanSettings    = config.LoadBooleanSettings
 	toggleBooleanSetting   = config.ToggleBooleanSetting
 	openSettingsDialog     = func(t *Tray) { t.openSettings() }
+	openKeysDialog         = func(t *Tray) { t.openKeys(t.window) }
 )
 
 type menuEntry struct {
@@ -128,6 +130,7 @@ func requiredMenuEntries() []menuEntry {
 		{mfString, menuOpenConfigDir, "Open configuration directory"},
 		{mfString, menuOpenLogDir, "Open log directory"},
 		{mfSeparator, 0, ""},
+		{mfString, menuManageKeys, "Manage keys"},
 		{mfString, menuSettings, "Settings"},
 		{mfString | mfUnchecked, menuPageant, "Enable Pageant interface"},
 		{mfString | mfUnchecked, menuCygwin, "Enable Cygwin/MSYS2 interface"},
@@ -344,6 +347,8 @@ func (t *Tray) command(id uintptr) {
 		_ = openPath(filepathDir(t.configPath))
 	case menuOpenLogDir:
 		_ = openPath(t.logDirectory)
+	case menuManageKeys:
+		openKeysDialog(t)
 	case menuSettings:
 		openSettingsDialog(t)
 	case menuPageant:

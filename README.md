@@ -166,6 +166,7 @@ The first run creates:
 The notification-area menu provides:
 
 - Current application state
+- Manage keys
 - Settings
 - Pageant interface enable or disable setting
 - Cygwin/MSYS2 interface enable or disable setting
