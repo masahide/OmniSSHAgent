@@ -48,9 +48,26 @@ level = "info"
   mode only) sets a fallback key TTL when a key is added without an explicit
   lifetime. Explicit per-key lifetimes always take precedence (this is a
   fallback, not a maximum cap).
+- `backend.audit_log` (optional, default `false`, `embedded` mode only) writes
+  metadata-only signing audit events as JSON Lines to
+  `%LOCALAPPDATA%\OmniSSHAgent\logs\audit.jsonl` (size-rotated at 5 MiB with up
+  to 3 backups). The file is created and enforced with a protected Windows DACL
+  granting access only to `SYSTEM` and the current Windows user; if protection
+  or rotation fails, audit writes fail closed and emit a rate-limited warning.
+  Recorded fields are strictly bounded to timestamp, outcome, key algorithm and
+  SHA-256 fingerprint, inferred action kind (`ssh-auth`/`sshsig`/`unknown`) and
+  allowlisted category (`git`/`file`/`other`), transport, caller PID + source
+  (`openssh_pipe_os` vs. `pageant_window_unverified`), executable path, and
+  timestamp-verified contextual parent lineage. SSH usernames, arbitrary
+  namespaces, key comments, raw payloads, signatures, private keys, passphrases,
+  and process command lines are never written. Note that parent-process lineage
+  is contextual evidence (Windows allows explicit parent PID spoofing by
+  same-user processes), and a same-user process can modify or delete local log
+  files.
 - Note on downgrading: older OmniSSHAgent releases reject unknown `config.toml`
   fields, so embedded-only fields (`always_confirm`, `confirm_timeout`,
-  `default_lifetime`) are omitted from the default `windows-openssh` config.
+  `default_lifetime`, `audit_log`) are omitted from the default
+  `windows-openssh` config.
 - `interfaces.*.enabled` independently enables each compatibility interface.
 - The Pageant and Cygwin/MSYS2 Boolean settings can also be changed from the
   notification-area menu or the Settings dialog. Interface and backend changes

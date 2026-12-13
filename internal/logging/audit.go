@@ -1,0 +1,203 @@
+//go:build windows
+
+// audit.go implements the opt-in, size-rotated JSONL audit logger for
+// metadata-only SSH signing events with fail-closed error handling.
+
+package logging
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/masahide/OmniSSHAgent/internal/backend"
+)
+
+const (
+	AuditFileName          = "audit.jsonl"
+	DefaultAuditMaxBytes   = 5 * 1024 * 1024
+	DefaultAuditMaxBackups = 3
+	auditErrorLogInterval  = 1 * time.Minute
+)
+
+// AuditLogger writes strictly metadata-only SSH signing audit events as JSON Lines
+// into a size-rotated file protected by an explicit ACL (SYSTEM + current user on Windows).
+// If file protection or rotation fails, AuditLogger fails closed (does not write
+// unprotected or unbounded data) and emits a rate-limited generic warning to errLogger.
+type AuditLogger struct {
+	dir        string
+	maxBytes   int64
+	maxBackups int
+	errLogger  *slog.Logger
+
+	mu          sync.Mutex
+	enabled     bool
+	file        *os.File
+	size        int64
+	lastErrTime time.Time
+}
+
+var _ backend.Auditor = (*AuditLogger)(nil)
+
+func NewAuditLogger(dir string, enabled bool, errLogger *slog.Logger) *AuditLogger {
+	return NewAuditLoggerWithLimits(dir, enabled, DefaultAuditMaxBytes, DefaultAuditMaxBackups, errLogger)
+}
+
+func NewAuditLoggerWithLimits(dir string, enabled bool, maxBytes int64, maxBackups int, errLogger *slog.Logger) *AuditLogger {
+	if maxBytes <= 0 {
+		maxBytes = DefaultAuditMaxBytes
+	}
+	if maxBackups < 0 {
+		maxBackups = 0
+	}
+	return &AuditLogger{
+		dir:        dir,
+		maxBytes:   maxBytes,
+		maxBackups: maxBackups,
+		errLogger:  errLogger,
+		enabled:    enabled,
+	}
+}
+
+func (a *AuditLogger) SetEnabled(enabled bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.enabled = enabled
+	if !enabled && a.file != nil {
+		_ = a.file.Close()
+		a.file = nil
+		a.size = 0
+	}
+}
+
+func (a *AuditLogger) Enabled() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.enabled
+}
+
+func (a *AuditLogger) Path() string {
+	return filepath.Join(a.dir, AuditFileName)
+}
+
+func (a *AuditLogger) LogAudit(evt backend.AuditEvent) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.enabled || a.dir == "" {
+		return
+	}
+
+	clean := evt.Sanitize()
+	if clean.Timestamp.IsZero() {
+		clean.Timestamp = time.Now().UTC()
+	} else {
+		clean.Timestamp = clean.Timestamp.UTC()
+	}
+	line, err := json.Marshal(clean)
+	if err != nil {
+		a.reportErrorLocked("marshal audit event", err)
+		return
+	}
+	line = append(line, '\n')
+
+	if err := a.ensureOpenLocked(); err != nil {
+		a.reportErrorLocked("open audit log", err)
+		return
+	}
+	if a.size > 0 && a.size+int64(len(line)) > a.maxBytes {
+		if err := a.rotateLocked(); err != nil {
+			a.reportErrorLocked("rotate audit log", err)
+			return
+		}
+	}
+	n, err := a.file.Write(line)
+	if err != nil {
+		a.reportErrorLocked("write audit log", err)
+		return
+	}
+	a.size += int64(n)
+}
+
+func (a *AuditLogger) Close() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.file == nil {
+		return nil
+	}
+	err := a.file.Close()
+	a.file = nil
+	a.size = 0
+	return err
+}
+
+func (a *AuditLogger) ensureOpenLocked() error {
+	if a.file != nil {
+		return nil
+	}
+	if err := os.MkdirAll(a.dir, 0700); err != nil {
+		return err
+	}
+	f, err := openProtectedAuditFile(a.Path())
+	if err != nil {
+		return err
+	}
+	var size int64
+	if info, statErr := f.Stat(); statErr == nil {
+		size = info.Size()
+	}
+	a.file = f
+	a.size = size
+	return nil
+}
+
+func (a *AuditLogger) rotateLocked() error {
+	if a.file != nil {
+		if err := a.file.Close(); err != nil {
+			a.file = nil
+			a.size = 0
+			return err
+		}
+		a.file = nil
+		a.size = 0
+	}
+	base := a.Path()
+	if a.maxBackups == 0 {
+		if err := os.Remove(base); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return a.ensureOpenLocked()
+	}
+	oldest := fmt.Sprintf("%s.%d", base, a.maxBackups)
+	if err := os.Remove(oldest); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	for i := a.maxBackups - 1; i >= 1; i-- {
+		src := fmt.Sprintf("%s.%d", base, i)
+		dst := fmt.Sprintf("%s.%d", base, i+1)
+		if err := os.Rename(src, dst); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if err := os.Rename(base, fmt.Sprintf("%s.1", base)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return a.ensureOpenLocked()
+}
+
+func (a *AuditLogger) reportErrorLocked(op string, err error) {
+	if a.errLogger == nil {
+		return
+	}
+	now := time.Now()
+	if !a.lastErrTime.IsZero() && now.Sub(a.lastErrTime) < auditErrorLogInterval {
+		return
+	}
+	a.lastErrTime = now
+	// Log only the generic operational error, never the audit event contents.
+	a.errLogger.Warn("audit logging unavailable", "operation", op, "error", err)
+}

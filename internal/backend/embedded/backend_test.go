@@ -571,3 +571,120 @@ func TestLockUnlockInvalidatesOutstandingConfirmation(t *testing.T) {
 		t.Fatal("expected confirmation predating Lock/Unlock to be invalidated")
 	}
 }
+func TestAuditLoggingDisabledAndOutcomes(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	var evMu sync.Mutex
+	var events []backend.AuditEvent
+	var mode atomic.Int32 // 0=deny, 1=allow, 2=timeout
+
+	confirmer := backend.ConfirmerFunc(func(_ context.Context, _ backend.ConfirmRequest) (bool, error) {
+		switch mode.Load() {
+		case 1:
+			return true, nil
+		case 2:
+			return false, context.DeadlineExceeded
+		default:
+			return false, nil
+		}
+	})
+	auditor := backend.AuditorFunc(func(e backend.AuditEvent) {
+		evMu.Lock()
+		events = append(events, e)
+		evMu.Unlock()
+	})
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	caller := backend.CallerInfo{
+		Transport:        "OpenSSH Pipe",
+		PID:              555,
+		PIDSource:        backend.PIDSourceOpenSSHPipeOS,
+		ProcessName:      "ssh.exe",
+		AncestryVerified: true,
+		Parents:          []backend.ProcessInfo{{PID: 100, Name: "claude.exe"}},
+	}
+
+	// Audit disabled: no events recorded.
+	disabled, err := NewWithOptions(Options{
+		Confirmer: confirmer,
+		Auditor:   auditor,
+		AuditLog:  false,
+		Now:       nowFn,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubDisabled, privDisabled := newKey(t)
+	if err := disabled.Add(agent.AddedKey{PrivateKey: privDisabled, ConfirmBeforeUse: true}); err != nil {
+		t.Fatal(err)
+	}
+	mode.Store(0)
+	_, _ = disabled.WithCaller(caller).Sign(pubDisabled, []byte("msg"))
+	evMu.Lock()
+	if len(events) != 0 {
+		t.Fatalf("expected 0 audit events while disabled, got %d", len(events))
+	}
+	evMu.Unlock()
+
+	// Audit enabled: record denied, timeout, allowed, and expired outcomes with verified lineage.
+	b, err := NewWithOptions(Options{
+		Confirmer:      confirmer,
+		Auditor:        auditor,
+		AuditLog:       true,
+		ConfirmTimeout: 30 * time.Second,
+		Now:            nowFn,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, private := newKey(t)
+	if err := b.Add(agent.AddedKey{
+		PrivateKey:       private,
+		Comment:          "sensitive-filename-key",
+		LifetimeSecs:     60,
+		ConfirmBeforeUse: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bound := b.WithCaller(caller)
+
+	mode.Store(0)
+	_, _ = bound.Sign(public, []byte("msg-denied"))
+	mode.Store(2)
+	_, _ = bound.Sign(public, []byte("msg-timeout"))
+	mode.Store(1)
+	if _, err := bound.Sign(public, []byte("msg-allowed")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Advance clock past TTL: expired key must audit as AuditExpired (not key_not_found).
+	clockMu.Lock()
+	now = now.Add(60 * time.Second)
+	clockMu.Unlock()
+	if _, err := bound.Sign(public, []byte("msg-expired")); err == nil {
+		t.Fatal("expected expired key signing to fail")
+	}
+
+	evMu.Lock()
+	defer evMu.Unlock()
+	if len(events) != 4 {
+		t.Fatalf("expected 4 audit events, got %d: %+v", len(events), events)
+	}
+	wantOutcomes := []backend.AuditOutcome{
+		backend.AuditDenied,
+		backend.AuditTimeout,
+		backend.AuditAllowed,
+		backend.AuditExpired,
+	}
+	for i, want := range wantOutcomes {
+		if events[i].Outcome != want {
+			t.Fatalf("event[%d].Outcome = %q, want %q", i, events[i].Outcome, want)
+		}
+	}
+	if events[2].CallerPIDSource != backend.PIDSourceOpenSSHPipeOS || !events[2].CallerAncestryVerified || len(events[2].CallerParents) != 1 || events[2].CallerParents[0].Name != "claude.exe" {
+		t.Fatalf("unexpected audit metadata: %+v", events[2])
+	}
+}

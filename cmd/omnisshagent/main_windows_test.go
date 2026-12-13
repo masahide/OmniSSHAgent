@@ -20,7 +20,7 @@ func TestEmbeddedBackendCompositionIncludesAllInterfaces(t *testing.T) {
 		PageantEnabled: true,
 		CygwinEnabled:  true,
 	}
-	b, err := newBackend(context.Background(), runtimeConfig)
+	b, err := newBackend(context.Background(), runtimeConfig, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestWindowsOpenSSHBackendDoesNotOwnOpenSSHPipe(t *testing.T) {
 		ConnectTimeout:  time.Second,
 		PageantEnabled:  true,
 	}
-	b, err := newBackend(context.Background(), runtimeConfig)
+	b, err := newBackend(context.Background(), runtimeConfig, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -56,13 +56,22 @@ func SanitizeDisplayString(s string, maxLen int) string {
 	return strings.TrimSpace(b.String())
 }
 
+// ProcessInfo identifies a local process in a caller's parent chain.
+type ProcessInfo struct {
+	PID            uint32 `json:"pid"`
+	Name           string `json:"name,omitempty"`
+	ExecutablePath string `json:"executable_path,omitempty"`
+}
+
 // CallerInfo describes the local client requesting an agent operation.
 type CallerInfo struct {
-	Transport      string
-	PID            uint32
-	PIDSource      string
-	ProcessName    string
-	ExecutablePath string
+	Transport        string
+	PID              uint32
+	PIDSource        string
+	ProcessName      string
+	ExecutablePath   string
+	AncestryVerified bool
+	Parents          []ProcessInfo
 }
 
 // Summary formats caller metadata for display in confirmation prompts.
@@ -91,7 +100,21 @@ func (c CallerInfo) Summary() string {
 		base = "Unknown client"
 	}
 	if exePath != "" && exePath != name {
-		return fmt.Sprintf("%s [%s]", base, exePath)
+		base = fmt.Sprintf("%s [%s]", base, exePath)
+	}
+	if len(c.Parents) > 0 {
+		var chain []string
+		for _, p := range c.Parents {
+			pName := SanitizeDisplayString(p.Name, 64)
+			if pName != "" {
+				chain = append(chain, pName)
+			} else if p.PID != 0 {
+				chain = append(chain, fmt.Sprintf("PID %d", p.PID))
+			}
+		}
+		if len(chain) > 0 {
+			base = fmt.Sprintf("%s <- %s", base, strings.Join(chain, " <- "))
+		}
 	}
 	return base
 }
