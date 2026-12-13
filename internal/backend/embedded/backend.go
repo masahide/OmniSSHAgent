@@ -67,6 +67,7 @@ var (
 	_ backend.Backend            = (*Backend)(nil)
 	_ backend.CallerAwareBackend = (*Backend)(nil)
 	_ backend.MetadataLister     = (*Backend)(nil)
+	_ backend.PolicyUpdater      = (*Backend)(nil)
 )
 
 func New() (*Backend, error) {
@@ -106,6 +107,24 @@ func NewWithOptions(opts Options) (*Backend, error) {
 		meta:            make(map[string]keyRecord),
 		confirmSem:      make(chan struct{}, 1),
 	}, nil
+}
+
+// UpdatePolicy applies confirmation and default lifetime settings immediately
+// without restarting the agent or dropping loaded keys.
+func (b *Backend) UpdatePolicy(p backend.PolicyConfig) {
+	confirmTimeout := p.ConfirmTimeout
+	if confirmTimeout <= 0 {
+		confirmTimeout = defaultConfirmTimeout
+	}
+	defaultLifetime := p.DefaultLifetime
+	if defaultLifetime < 0 {
+		defaultLifetime = 0
+	}
+	b.mu.Lock()
+	b.alwaysConfirm = p.AlwaysConfirm
+	b.confirmTimeout = confirmTimeout
+	b.defaultLifetime = defaultLifetime
+	b.mu.Unlock()
 }
 
 // WithCaller returns a Backend view that attaches caller metadata to signing requests.
@@ -347,20 +366,28 @@ func (b *Backend) signWithCaller(key ssh.PublicKey, data []byte, flags agent.Sig
 	}
 
 	// Re-validate state after waiting in queue before displaying the prompt,
-	// and register a cancel hook so Lock() closes any visible dialog immediately.
-	promptCtx, promptCancel := context.WithCancel(ctx)
-	defer promptCancel()
-
+	// apply any live timeout shortening, and register a cancel hook so Lock()
+	// closes any visible dialog immediately.
 	b.mu.Lock()
 	if err := b.verifyKeyStateLocked(key, wantedBlob, expectedGen, expectedLockEpoch); err != nil {
 		b.mu.Unlock()
 		return nil, err
 	}
-	remaining := time.Until(deadlineOrNow(promptCtx, b.now()))
+	latestTimeout := b.confirmTimeout
+	remaining := time.Until(deadlineOrNow(ctx, b.now()))
 	if remaining <= 0 {
 		b.mu.Unlock()
 		return nil, fmt.Errorf("signature confirmation failed: %w", context.DeadlineExceeded)
 	}
+	var promptCtx context.Context
+	var promptCancel context.CancelFunc
+	if latestTimeout > 0 && latestTimeout < remaining {
+		remaining = latestTimeout
+		promptCtx, promptCancel = context.WithTimeout(ctx, latestTimeout)
+	} else {
+		promptCtx, promptCancel = context.WithCancel(ctx)
+	}
+	defer promptCancel()
 	b.activePromptCancel = promptCancel
 	b.mu.Unlock()
 	defer func() {

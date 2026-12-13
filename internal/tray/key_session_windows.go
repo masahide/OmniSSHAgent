@@ -28,6 +28,29 @@ func (t *Tray) SetBackend(b backend.Backend, running config.RuntimeConfig) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.agent, t.running = b, running
+	t.backendGen++
+}
+
+func (t *Tray) applyPolicyUpdate(rt config.RuntimeConfig) bool {
+	if rt.BackendType != config.BackendEmbedded {
+		return false
+	}
+	t.mu.Lock()
+	b := t.agent
+	gen := t.backendGen
+	runningEmbedded := t.running.BackendType == config.BackendEmbedded
+	t.mu.Unlock()
+	if !runningEmbedded || !applyPolicyUpdate(b, rt) {
+		return false
+	}
+	t.mu.Lock()
+	if t.backendGen == gen && t.running.BackendType == config.BackendEmbedded {
+		t.running.AlwaysConfirm = rt.AlwaysConfirm
+		t.running.ConfirmTimeout = rt.ConfirmTimeout
+		t.running.DefaultLifetime = rt.DefaultLifetime
+	}
+	t.mu.Unlock()
+	return true
 }
 
 func (t *Tray) newKeysDialog(owner uintptr) (*keysDialog, error) {

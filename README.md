@@ -195,9 +195,13 @@ The notification-area menu provides:
 
 Open **Manage keys** from the tray or **Settings**. Check the active external
 pipe or embedded agent shown above the list. If you change the backend, pipe,
-timeout or embedded key policy, **Add** and **Remove** stay disabled until you
-apply the change, quit OmniSSHAgent and start it again. You can also undo
-pending edits. **Refresh** always lists the running agent's keys.
+or timeout, **Add** and **Remove** stay disabled until you apply the change,
+quit OmniSSHAgent and start it again. When the embedded backend is already
+active, saving confirmation (`always_confirm`, `confirm_timeout`) or
+`default_lifetime` changes via **Settings** applies immediately without
+restarting or dropping loaded keys (unsaved edits still keep **Add** and
+**Remove** disabled until applied or undone). **Refresh** always lists the
+running agent's keys.
 
 **Add** asks for a passphrase for encrypted key files. OmniSSHAgent does not
 save the passphrase or file path. The embedded agent holds keys in process
@@ -435,7 +439,7 @@ The current application does not provide:
 
 - Persistent private-key or passphrase storage
 - Automatic key reload after restarting the embedded backend
-- Configuration hot reload
+- Full configuration hot reload (interface, backend type, and log changes require a restart)
 - Automatic updates inside the application
 - Authenticode signing
 - Log retention or size-based cleanup

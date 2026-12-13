@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/masahide/OmniSSHAgent/internal/backend"
 	"github.com/masahide/OmniSSHAgent/internal/config"
 )
 
@@ -144,7 +145,7 @@ var settingsDlg *settingsDialog
 func (d *settingsDialog) create(owner uintptr) error {
 	m := d.m
 	width := m.s(492)
-	height := m.s(504)
+	height := m.s(514)
 	hwnd, err := createPopup(settingsClass, "OmniSSHAgent Settings", width, height, owner, settingsCallback)
 	if err != nil {
 		return err
@@ -202,7 +203,7 @@ func (d *settingsDialog) createControls() error {
 	}
 
 	backendTop := compatTop + compatH + m.s(10)
-	backendH := m.s(210)
+	backendH := m.s(220)
 	if _, err = d.child("Button", "Backend", bsGroupBox, 0, pad, backendTop, groupW, backendH, idGroupBackend); err != nil {
 		return err
 	}
@@ -242,7 +243,7 @@ func (d *settingsDialog) createControls() error {
 	if d.defaultLifetime, err = d.child("Edit", "", esAutoHScroll|wsTabStop, wsExClientEdge, editX+m.s(168), backendTop+m.s(130), m.s(80), editH, idDefaultLifetime); err != nil {
 		return err
 	}
-	if d.backendNote, err = d.child("Static", "", 0, 0, innerX, backendTop+m.s(160), innerW, m.s(38), idBackendNote); err != nil {
+	if d.backendNote, err = d.child("Static", "", 0, 0, innerX, backendTop+m.s(160), innerW, m.s(48), idBackendNote); err != nil {
 		return err
 	}
 
@@ -263,7 +264,7 @@ func (d *settingsDialog) createControls() error {
 	for _, level := range logLevels {
 		comboAdd(d.logLevel, level)
 	}
-	if _, err = d.child("Static", "Interface and backend changes apply after restart.", 0, 0, innerX, appTop+m.s(76), innerW, labelH, idRestartNote); err != nil {
+	if _, err = d.child("Static", "Interface, backend type, and log changes apply after restart.", 0, 0, innerX, appTop+m.s(76), innerW, labelH, idRestartNote); err != nil {
 		return err
 	}
 
@@ -400,21 +401,39 @@ func (d *settingsDialog) apply() bool {
 		showError(d.hwnd, "Settings", err)
 		return false
 	}
-	cfg = mergeSettings(cfg, d.values())
-	if err := validateSettings(cfg, d.tray.configPath, os.Getenv("USERPROFILE")); err != nil {
+	v := d.values()
+	cfg = mergeSettings(cfg, v)
+	rt, err := config.Validate(cfg, d.tray.configPath, "", os.Getenv("USERPROFILE"))
+	if err != nil {
 		showError(d.hwnd, "Settings", err)
+		return false
+	}
+	if err := setAutoStartEnabled(v.AutoStart); err != nil {
+		showError(d.hwnd, "Auto-start setting failed", err)
 		return false
 	}
 	if err := config.Save(d.tray.configPath, cfg); err != nil {
 		showError(d.hwnd, "Settings", err)
 		return false
 	}
-	if err := setAutoStartEnabled(d.values().AutoStart); err != nil {
-		showError(d.hwnd, "Auto-start setting failed", err)
-		return false
-	}
+	d.tray.applyPolicyUpdate(rt)
 	_ = d.tray.applyMenuChecks()
 	return true
+}
+
+func applyPolicyUpdate(b backend.Backend, rt config.RuntimeConfig) bool {
+	if rt.BackendType != config.BackendEmbedded {
+		return false
+	}
+	if updater, ok := b.(backend.PolicyUpdater); ok {
+		updater.UpdatePolicy(backend.PolicyConfig{
+			AlwaysConfirm:   rt.AlwaysConfirm,
+			ConfirmTimeout:  rt.ConfirmTimeout,
+			DefaultLifetime: rt.DefaultLifetime,
+		})
+		return true
+	}
+	return false
 }
 
 func (d *settingsDialog) browseSocket() {

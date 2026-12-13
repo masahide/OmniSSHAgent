@@ -494,6 +494,11 @@ func TestConcurrentAddSignAndListMetadata(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 25; j++ {
+				b.UpdatePolicy(backend.PolicyConfig{
+					AlwaysConfirm:   j%2 == 0,
+					ConfirmTimeout:  time.Duration(10+j) * time.Second,
+					DefaultLifetime: time.Duration(j) * time.Minute,
+				})
 				_ = b.Add(agent.AddedKey{PrivateKey: private, ConfirmBeforeUse: true})
 				_, _ = b.ListMetadata()
 				if sig, err := b.Sign(public, []byte("concurrent")); err == nil && sig != nil {
@@ -569,5 +574,157 @@ func TestLockUnlockInvalidatesOutstandingConfirmation(t *testing.T) {
 
 	if err := <-errCh; err == nil {
 		t.Fatal("expected confirmation predating Lock/Unlock to be invalidated")
+	}
+}
+
+func TestUpdatePolicyAppliesLive(t *testing.T) {
+	var prompts atomic.Int32
+	var lastTimeout time.Duration
+	b, err := NewWithOptions(Options{
+		Confirmer: backend.ConfirmerFunc(func(_ context.Context, req backend.ConfirmRequest) (bool, error) {
+			prompts.Add(1)
+			lastTimeout = req.Timeout
+			return true, nil
+		}),
+		AlwaysConfirm:  false,
+		ConfirmTimeout: 60 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, private := newKey(t)
+	if err := b.Add(agent.AddedKey{PrivateKey: private, Comment: "live-key"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Sign(public, []byte("before")); err != nil {
+		t.Fatal(err)
+	}
+	if prompts.Load() != 0 {
+		t.Fatalf("expected 0 prompts before policy update, got %d", prompts.Load())
+	}
+
+	b.UpdatePolicy(backend.PolicyConfig{
+		AlwaysConfirm:   true,
+		ConfirmTimeout:  15 * time.Second,
+		DefaultLifetime: 5 * time.Minute,
+	})
+	if _, err := b.Sign(public, []byte("after")); err != nil {
+		t.Fatal(err)
+	}
+	if prompts.Load() != 1 {
+		t.Fatalf("expected 1 prompt after live UpdatePolicy, got %d", prompts.Load())
+	}
+	if lastTimeout <= 0 || lastTimeout > 15*time.Second {
+		t.Fatalf("timeout = %s, want (0, 15s]", lastTimeout)
+	}
+
+	// DefaultLifetime applies to newly added keys without altering existing keys' ExpiresAt.
+	pubNew, privNew := newKey(t)
+	if err := b.Add(agent.AddedKey{PrivateKey: privNew, Comment: "new-key", ConfirmBeforeUse: true}); err != nil {
+		t.Fatal(err)
+	}
+	metas, err := b.ListMetadata()
+	if err != nil || len(metas) != 2 {
+		t.Fatalf("metas=%d err=%v", len(metas), err)
+	}
+	for _, m := range metas {
+		switch m.Comment {
+		case "live-key":
+			if !m.ExpiresAt.IsZero() {
+				t.Fatalf("existing key should not gain an expiration: %v", m.ExpiresAt)
+			}
+		case "new-key":
+			if m.ExpiresAt.IsZero() {
+				t.Fatal("newly added key should inherit updated DefaultLifetime")
+			}
+		}
+	}
+
+	// Disabling AlwaysConfirm and clearing DefaultLifetime must not weaken per-key ConfirmBeforeUse.
+	b.UpdatePolicy(backend.PolicyConfig{
+		AlwaysConfirm:   false,
+		ConfirmTimeout:  20 * time.Second,
+		DefaultLifetime: 0,
+	})
+	if _, err := b.Sign(public, []byte("plain-after-off")); err != nil {
+		t.Fatal(err)
+	}
+	if prompts.Load() != 1 {
+		t.Fatalf("plain key should not prompt after AlwaysConfirm=false, prompts=%d", prompts.Load())
+	}
+	if _, err := b.Sign(pubNew, []byte("confirm-key-after-off")); err != nil {
+		t.Fatal(err)
+	}
+	if prompts.Load() != 2 {
+		t.Fatalf("per-key ConfirmBeforeUse must still prompt after AlwaysConfirm=false, prompts=%d", prompts.Load())
+	}
+
+	// Key added after clearing DefaultLifetime has no expiration.
+	_, privNoTTL := newKey(t)
+	if err := b.Add(agent.AddedKey{PrivateKey: privNoTTL, Comment: "no-ttl"}); err != nil {
+		t.Fatal(err)
+	}
+	metas, err = b.ListMetadata()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range metas {
+		if m.Comment == "no-ttl" && !m.ExpiresAt.IsZero() {
+			t.Fatalf("expected zero ExpiresAt after clearing DefaultLifetime, got %v", m.ExpiresAt)
+		}
+		if m.Comment == "new-key" && !m.ConfirmBeforeUse {
+			t.Fatal("expected per-key ConfirmBeforeUse metadata to remain true")
+		}
+	}
+}
+
+func TestUpdatePolicyShortensQueuedConfirmTimeout(t *testing.T) {
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var secondTimeout atomic.Int64
+	var callNum atomic.Int32
+
+	b, err := NewWithOptions(Options{
+		Confirmer: backend.ConfirmerFunc(func(_ context.Context, req backend.ConfirmRequest) (bool, error) {
+			n := callNum.Add(1)
+			if n == 1 {
+				close(firstStarted)
+				<-releaseFirst
+				return true, nil
+			}
+			secondTimeout.Store(int64(req.Timeout))
+			return true, nil
+		}),
+		ConfirmTimeout: 2 * time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, private := newKey(t)
+	if err := b.Add(agent.AddedKey{PrivateKey: private, ConfirmBeforeUse: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, _ = b.Sign(public, []byte("first"))
+	}()
+	<-firstStarted
+	go func() {
+		defer wg.Done()
+		_, _ = b.Sign(public, []byte("second"))
+	}()
+	time.Sleep(25 * time.Millisecond)
+
+	// Shorten timeout while second request is queued.
+	b.UpdatePolicy(backend.PolicyConfig{ConfirmTimeout: 5 * time.Second})
+	close(releaseFirst)
+	wg.Wait()
+
+	got := time.Duration(secondTimeout.Load())
+	if got <= 0 || got > 5*time.Second {
+		t.Fatalf("queued request timeout = %s, want <= 5s", got)
 	}
 }
