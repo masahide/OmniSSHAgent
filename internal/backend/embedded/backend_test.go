@@ -172,6 +172,25 @@ func TestConfirmBeforeUseIsRejected(t *testing.T) {
 	}
 }
 
+func TestUnsupportedConstraintExtensionsRejected(t *testing.T) {
+	b := newBackend(t)
+	_, private := newKey(t)
+	err := b.Add(agent.AddedKey{
+		PrivateKey: private,
+		Comment:    "constrained",
+		ConstraintExtensions: []agent.ConstraintExtension{
+			{ExtensionName: "restrict-destination-v00@openssh.com", ExtensionDetails: []byte("host")},
+		},
+	})
+	if !errors.Is(err, ErrUnsupportedConstraint) {
+		t.Fatalf("err=%v", err)
+	}
+	keys, listErr := b.List()
+	if listErr != nil || len(keys) != 0 {
+		t.Fatalf("rejected constrained key was retained: keys=%d err=%v", len(keys), listErr)
+	}
+}
+
 func TestBackendsDoNotShareKeys(t *testing.T) {
 	first := newBackend(t)
 	_, private := newKey(t)

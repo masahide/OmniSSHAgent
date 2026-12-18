@@ -58,7 +58,8 @@ The embedded keyring is process-local and ephemeral:
 - `ssh-add`, KeePassXC add/remove, Pageant, and Cygwin/MSYS2 requests use the
   same in-memory backend;
 - lifetime constraints are supported;
-- confirm-before-use requests fail explicitly; and
+- confirm-before-use requests and unsupported key constraint extensions fail
+  explicitly; and
 - lock and unlock use the SSH agent keyring behavior.
 
 Only one process can own the standard OpenSSH Named Pipe. OmniSSHAgent does not
