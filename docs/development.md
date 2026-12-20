@@ -14,6 +14,14 @@ forward add/list/remove to `internal/backend`; they do not persist private-key
 paths, private keys, or passphrases. The embedded backend retains loaded keys
 only in process memory.
 
+Interactive signing confirmation dialogs (`internal/tray/confirm_windows.go`)
+run on a short-lived dedicated locked OS thread per prompt (serialized by the
+embedded backend's confirmation semaphore). Running prompts off the tray thread
+ensures SSH confirmation prompts still appear even when Settings or Manage keys
+is open on the tray thread and avoids re-entrancy with the tray message loop;
+the goroutine exits without calling `runtime.UnlockOSThread()` so Go terminates
+that thread cleanly without returning a Win32 message queue to the runtime pool.
+
 The tray and executable use the original OmniSSHAgent icon salvaged from the
 archived Wails build's `build/windows/icon.ico`. The exact ICO is embedded by
 `internal/tray`, while the checked-in Windows COFF resource is regenerated with:

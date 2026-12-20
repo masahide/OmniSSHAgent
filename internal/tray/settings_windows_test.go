@@ -183,3 +183,41 @@ func TestSettingsCommandOpensDialogHook(t *testing.T) {
 		t.Fatalf("opened=%d", opened)
 	}
 }
+
+func TestMergeSettingsEmbeddedConfirmationAndPreservesDisabledFields(t *testing.T) {
+	cfg := config.Default()
+	cfg = mergeSettings(cfg, settingsValues{
+		PageantEnabled:  true,
+		CygwinEnabled:   true,
+		BackendType:     config.BackendEmbedded,
+		AlwaysConfirm:   true,
+		ConfirmTimeout:  "45s",
+		DefaultLifetime: "4h",
+		LogLevel:        "info",
+	})
+	if err := validateSettings(cfg, `C:\cfg.toml`, `C:\Users\tester`); err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Backend.AlwaysConfirm || cfg.Backend.ConfirmTimeout != "45s" || cfg.Backend.DefaultLifetime != "4h" {
+		t.Fatalf("unexpected embedded settings: %+v", cfg.Backend)
+	}
+
+	// Switching back to Windows OpenSSH preserves embedded fields even if disabled UI inputs are invalid.
+	cfg = mergeSettings(cfg, settingsValues{
+		PageantEnabled:  true,
+		CygwinEnabled:   true,
+		BackendType:     config.BackendWindowsOpenSSH,
+		Pipe:            "openssh-ssh-agent",
+		ConnectTimeout:  "5s",
+		AlwaysConfirm:   false,
+		ConfirmTimeout:  "invalid",
+		DefaultLifetime: "invalid",
+		LogLevel:        "info",
+	})
+	if err := validateSettings(cfg, `C:\cfg.toml`, `C:\Users\tester`); err != nil {
+		t.Fatalf("disabled embedded fields should not invalidate windows-openssh config: %v", err)
+	}
+	if cfg.Backend.ConfirmTimeout != "45s" || cfg.Backend.DefaultLifetime != "4h" {
+		t.Fatalf("expected embedded fields to be preserved, got %+v", cfg.Backend)
+	}
+}

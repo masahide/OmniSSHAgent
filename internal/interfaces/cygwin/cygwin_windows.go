@@ -122,7 +122,7 @@ func (c *Component) handle(ctx context.Context, conn net.Conn, nonce []byte) {
 		case <-done:
 		}
 	}()
-	err := agent.ServeAgent(c.backend, conn)
+	err := agent.ServeAgent(backend.WithCaller(c.backend, backend.CallerInfo{Transport: "Cygwin/MSYS2"}), conn)
 	close(done)
 	if err != nil && !errors.Is(err, io.EOF) && c.logger != nil {
 		c.logger.Warn("Cygwin client request failed", "error", err)

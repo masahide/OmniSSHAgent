@@ -22,6 +22,7 @@ const (
 	wsPopup               = 0x80000000
 	wsClipSiblings        = 0x04000000
 	wsExDlgModalFrame     = 0x00000001
+	wsExTopmost           = 0x00000008
 	wsExControlParent     = 0x00010000
 	wsExClientEdge        = 0x00000200
 	wsExWindowEdge        = 0x00000100
@@ -31,6 +32,7 @@ const (
 	bsGroupBox            = 7
 	esAutoHScroll         = 0x80
 	esPassword            = 0x20
+	esReadOnly            = 0x0800
 	cbsDropDownList       = 3
 	lbsNotify             = 1
 	lbsNoIntegralHeight   = 0x100
@@ -40,6 +42,10 @@ const (
 	wmSetText             = 0x000C
 	wmGetText             = 0x000D
 	wmGetTextLength       = 0x000E
+	wmTimer               = 0x0113
+	dmGetDefID            = 0x0400
+	dcHasDefID            = 0x534B
+	bnClicked             = 0
 	bmGetCheck            = 0x00F0
 	bmSetCheck            = 0x00F1
 	bstUnchecked          = 0
@@ -122,9 +128,13 @@ var (
 	selectObject         = gdi32.NewProc("SelectObject")
 	getTextExtentPoint32 = gdi32.NewProc("GetTextExtentPoint32W")
 	getOpenFileName      = comdlg32.NewProc("GetOpenFileNameW")
+	setTimer             = user32.NewProc("SetTimer")
+	killTimer            = user32.NewProc("KillTimer")
+	setFocus             = user32.NewProc("SetFocus")
 	settingsCallback     = windows.NewCallback(settingsWindowProc)
 	keysCallback         = windows.NewCallback(keysWindowProc)
 	passwordCallback     = windows.NewCallback(passwordWindowProc)
+	confirmCallback      = windows.NewCallback(confirmWindowProc)
 )
 
 func systemDPI() int32 {
@@ -240,6 +250,10 @@ func setChildFont(hwnd, font uintptr) {
 }
 
 func runModal(owner, hwnd uintptr) {
+	runModalWithFocus(owner, hwnd, 0)
+}
+
+func runModalWithFocus(owner, hwnd, initialFocus uintptr) {
 	if owner != 0 {
 		enableWindow.Call(owner, 0)
 		defer enableWindow.Call(owner, 1)
@@ -248,6 +262,9 @@ func runModal(owner, hwnd uintptr) {
 	showWindow.Call(hwnd, swShow)
 	updateWindow.Call(hwnd)
 	setForegroundWindow.Call(hwnd)
+	if initialFocus != 0 {
+		setFocus.Call(initialFocus)
+	}
 	var msg message
 	for {
 		alive, _, _ := isWindow.Call(hwnd)
@@ -261,7 +278,9 @@ func runModal(owner, hwnd uintptr) {
 		}
 		if result == 0 {
 			destroyWindow.Call(hwnd)
-			postQuitMessage.Call(0)
+			if owner != 0 {
+				postQuitMessage.Call(0)
+			}
 			return
 		}
 		if handled, _, _ := isDialogMessage.Call(hwnd, uintptr(unsafe.Pointer(&msg))); handled != 0 {
@@ -454,6 +473,7 @@ func pickOpenFile(owner uintptr, title, initialDir, initialFile string, filter [
 	return windows.UTF16ToString(buf), true
 }
 
-func commandID(wParam uintptr) uintptr { return uintptr(uint16(wParam)) }
+func commandID(wParam uintptr) uintptr     { return uintptr(uint16(wParam)) }
+func commandNotify(wParam uintptr) uintptr { return uintptr(uint16(wParam >> 16)) }
 
 var errDialogCanceled = errors.New("canceled")

@@ -33,6 +33,21 @@ level = "info"
 - With `embedded`, `backend.pipe` and `backend.connect_timeout` are ignored.
   They may remain in the file so switching back preserves the external backend
   settings. OmniSSHAgent exposes the fixed `\\.\pipe\openssh-ssh-agent` pipe.
+- `backend.always_confirm` (optional, default `false`, `embedded` mode only)
+  requires interactive confirmation on every signing request even when a key
+  was added without the confirm constraint.
+- `backend.confirm_timeout` (optional, default `1m0s`, `embedded` mode only)
+  must be a positive Go duration up to `10m`; confirmation prompts auto-deny
+  when the timeout expires. Note that a pending confirmation requested over the
+  Pageant interface blocks the Pageant message thread (and calling Pageant
+  client) until answered or timed out.
+- `backend.default_lifetime` (optional, default empty / no default, `embedded`
+  mode only) sets a fallback key TTL when a key is added without an explicit
+  lifetime. Explicit per-key lifetimes always take precedence (this is a
+  fallback, not a maximum cap).
+- Note on downgrading: older OmniSSHAgent releases reject unknown `config.toml`
+  fields, so embedded-only fields (`always_confirm`, `confirm_timeout`,
+  `default_lifetime`) are omitted from the default `windows-openssh` config.
 - `interfaces.*.enabled` independently enables each compatibility interface.
 - The Pageant and Cygwin/MSYS2 Boolean settings can also be changed from the
   notification-area menu or the Settings dialog. Interface and backend changes
@@ -57,10 +72,16 @@ The embedded keyring is process-local and ephemeral:
 - keys are never persisted or automatically reloaded;
 - `ssh-add`, KeePassXC add/remove, Pageant, and Cygwin/MSYS2 requests use the
   same in-memory backend;
-- lifetime constraints are supported;
-- confirm-before-use requests and unsupported key constraint extensions fail
-  explicitly; and
-- lock and unlock use the SSH agent keyring behavior.
+- lifetime constraints are supported (with optional `backend.default_lifetime`
+  fallback);
+- keys with unsupported constraint extensions are rejected;
+- confirm-before-use constraints (`SSH_AGENT_CONSTRAIN_CONFIRM`, e.g. KeePassXC
+  "Require user confirmation" or `ssh-add -c`) prompt via a native Win32
+  Allow/Deny dialog with inferred action details, caller attribution, and an
+  auto-deny timeout (protects against unintended background reuse, not a
+  malicious same-user process on the same desktop); and
+- lock and unlock use the SSH agent keyring behavior (locking invalidates any
+  outstanding confirmation prompt).
 
 Only one process can own the standard OpenSSH Named Pipe. OmniSSHAgent does not
 stop or disable the Windows OpenSSH Authentication Agent. If another agent owns

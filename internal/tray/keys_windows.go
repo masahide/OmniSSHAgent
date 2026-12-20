@@ -5,9 +5,11 @@ package tray
 import (
 	"crypto/subtle"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/masahide/OmniSSHAgent/internal/backend"
 	"golang.org/x/crypto/ssh"
@@ -60,14 +62,60 @@ func parsePrivateKey(data, passphrase []byte) (any, error) {
 }
 
 func formatListedKey(k *agent.Key) string {
+	return formatListedKeyWithMeta(k, nil, time.Now())
+}
+
+func formatListedKeyWithMeta(k *agent.Key, meta *backend.KeyMetadata, now time.Time) string {
 	if k == nil {
 		return ""
 	}
-	text := k.Type() + " " + ssh.FingerprintSHA256(k)
-	if comment := strings.TrimSpace(k.Comment); comment != "" {
+	keyType := backend.SanitizeDisplayString(k.Type(), 64)
+	fp := backend.SanitizeDisplayString(ssh.FingerprintSHA256(k), 128)
+	text := keyType + " " + fp
+	if comment := backend.SanitizeDisplayString(k.Comment, 128); comment != "" {
 		text += " " + comment
 	}
+	if meta != nil {
+		var badges []string
+		if meta.ConfirmBeforeUse {
+			badges = append(badges, "confirm")
+		}
+		if !meta.ExpiresAt.IsZero() {
+			rem := meta.ExpiresAt.Sub(now)
+			if rem <= 0 {
+				badges = append(badges, "expired")
+			} else {
+				badges = append(badges, "expires in "+formatDurationShort(rem))
+			}
+		}
+		if len(badges) > 0 {
+			text += " [" + strings.Join(badges, ", ") + "]"
+		}
+	}
 	return text
+}
+
+func formatDurationShort(d time.Duration) string {
+	if d <= 0 {
+		return "0s"
+	}
+	roundedSec := d.Round(time.Second)
+	if roundedSec < time.Second {
+		roundedSec = time.Second
+	}
+	if roundedSec < time.Minute {
+		return fmt.Sprintf("%ds", int(roundedSec/time.Second))
+	}
+	roundedMin := d.Round(time.Minute)
+	if roundedMin < time.Hour {
+		return fmt.Sprintf("%dm", int(roundedMin/time.Minute))
+	}
+	hours := int(roundedMin / time.Hour)
+	mins := int((roundedMin % time.Hour) / time.Minute)
+	if mins == 0 {
+		return fmt.Sprintf("%dh", hours)
+	}
+	return fmt.Sprintf("%dh%dm", hours, mins)
 }
 
 func clearBytes(b []byte) {
@@ -191,16 +239,39 @@ func (d *keysDialog) child(class, title string, style, ex uint32, x, y, w, h int
 }
 
 func (d *keysDialog) refresh() error {
-	keys, err := d.backend.List()
-	if err != nil {
-		return err
+	now := time.Now()
+	var keys []*agent.Key
+	var labels []string
+
+	if lister, ok := d.backend.(backend.MetadataLister); ok {
+		metas, err := lister.ListMetadata()
+		if err != nil {
+			return err
+		}
+		keys = make([]*agent.Key, 0, len(metas))
+		labels = make([]string, 0, len(metas))
+		for i := range metas {
+			if metas[i].Key == nil {
+				continue
+			}
+			keys = append(keys, metas[i].Key)
+			labels = append(labels, formatListedKeyWithMeta(metas[i].Key, &metas[i], now))
+		}
+	} else {
+		listed, err := d.backend.List()
+		if err != nil {
+			return err
+		}
+		keys = listed
+		labels = make([]string, 0, len(keys))
+		for _, key := range keys {
+			labels = append(labels, formatListedKeyWithMeta(key, nil, now))
+		}
 	}
+
 	d.keys = keys
 	listReset(d.list)
-	labels := make([]string, 0, len(keys))
-	for _, key := range keys {
-		label := formatListedKey(key)
-		labels = append(labels, label)
+	for _, label := range labels {
 		listAdd(d.list, label)
 	}
 	listUpdateHorizontalExtent(d.list, d.m.font, labels)
