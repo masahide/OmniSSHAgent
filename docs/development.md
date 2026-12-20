@@ -86,9 +86,43 @@ Pushing a version tag such as `v1.1.1` runs `.github/workflows/release.yml`.
 The job checks formatting, vet, tests and installer integration before building.
 Both builds embed the tag, commit and UTC build time. The job verifies each
 executable's Go version, module version, target, Git revision, clean worktree
-stamp and SHA-256 file before publishing the four assets on GitHub Releases.
+stamp, Windows version resource and SHA-256 file before publishing the four
+assets on GitHub Releases.
 To check downloaded assets, run `./scripts/verify-release.ps1 -Version $tag
 -Commit (git rev-parse HEAD) -Directory $out` at the corresponding tag.
+
+### Windows version information
+
+The release script runs [releaseversion](../scripts/releaseversion) on the
+Windows build host after both cross-builds. This separate Go module adds
+`VERSIONINFO` to the unsigned EXEs in the output directory and preserves
+the icon. Ordinary `go build` commands do not run the tool or require its
+dependencies. `check-go.ps1` checks both Go modules.
+
+For a tag such as `v1.2.3-rc.1`, the product is `OmniSSHAgent`, the product
+and file version strings are `1.2.3-rc.1`, and both numeric versions are
+`1.2.3.0`. Each numeric component must fit in 16 bits. Prereleases also
+set the Windows prerelease flag. The CLI retains the leading `v`.
+
+### Code signing preparation
+
+[Code signing policy](../CODE_SIGNING.md) describes the proposed approval
+process. Signing is not enabled. The [artifact configuration](../.signpath/artifact-configuration.xml)
+is a template for SignPath. Committing it does not connect GitHub or grant
+anyone access to sign a release.
+
+After approval, configure the [GitHub connector](https://docs.signpath.io/trusted-build-systems/github)
+for this repository and use GitHub-hosted builds. Upload only the two
+versioned EXEs at the root of a single workflow artifact. Set the required
+`version` parameter from the release tag without its leading `v`.
+The [metadata restrictions](https://docs.signpath.io/artifact-configuration/reference#file-metadata-restrictions)
+apply to both files. Test the configuration with a non-production signing
+policy before enabling release signing.
+
+Keep manual approval mandatory. Verify the origin, the expected signer,
+the signatures and the version of each returned EXE. Generate new checksums
+from the signed bytes and repeat the release checks before publishing.
+Never fall back to an unsigned release on a signing failure.
 
 Never log protocol payloads, private keys, passphrases, or signing data.
 Windows E2E steps are in [testing.md](testing.md).

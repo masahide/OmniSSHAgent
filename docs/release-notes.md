@@ -1,5 +1,8 @@
 # Release notes
 
+See the [Code signing policy](../CODE_SIGNING.md) for the current signing
+status of Windows downloads.
+
 ## v1.1.1
 
 - OmniSSHAgent checks both the Cygwin socket and its owner marker at exit.

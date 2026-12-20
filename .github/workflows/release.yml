@@ -20,6 +20,9 @@ jobs:
         with:
           go-version-file: .go-version
           cache: true
+          cache-dependency-path: |
+            go.sum
+            scripts/releaseversion/go.sum
       - name: Check Go version, formatting, vet and tests
         shell: pwsh
         run: ./scripts/check-go.ps1
@@ -43,5 +46,6 @@ jobs:
             OmniSSHAgent-windows-arm64.exe `
             OmniSSHAgent-windows-arm64.exe.sha256 `
             --repo $env:GITHUB_REPOSITORY --verify-tag `
-            --title $env:GITHUB_REF_NAME --generate-notes
+            --title $env:GITHUB_REF_NAME --generate-notes `
+            --notes "[Code signing policy](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_SHA/CODE_SIGNING.md)"
           if ($LASTEXITCODE -ne 0) { throw 'GitHub release creation failed' }

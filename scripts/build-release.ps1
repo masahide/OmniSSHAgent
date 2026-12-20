@@ -17,6 +17,7 @@ $ldflags = "-H=windowsgui -X $cli.Version=$Version -X $cli.Commit=$Commit -X $cl
 Write-Host "Building $Version at $Commit with UTC build time $BuildTime"
 
 $oldOS, $oldArch, $oldCGO = $env:GOOS, $env:GOARCH, $env:CGO_ENABLED
+$assets = @()
 try {
     $env:GOOS = 'windows'
     $env:CGO_ENABLED = '0'
@@ -26,11 +27,23 @@ try {
         $asset = Join-Path $dir $name
         go build -trimpath -buildvcs=true -ldflags $ldflags -o $asset ./cmd/omnisshagent
         if ($LASTEXITCODE -ne 0) { throw "release build failed for windows/$arch" }
-        $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
-        "$hash  $name" | Set-Content -LiteralPath "$asset.sha256" -Encoding ascii
+        $assets += $asset
     }
+
+    # Stamp on the Windows build host even if the caller set a cross target.
+    # This must precede any future signing step and checksum generation.
+    $env:GOARCH = go env GOHOSTARCH
+    if ($LASTEXITCODE -ne 0) { throw 'cannot determine the Go host architecture' }
+    go -C (Join-Path $PSScriptRoot 'releaseversion') run -mod=readonly . $Version @assets
+    if ($LASTEXITCODE -ne 0) { throw 'Windows version stamping failed' }
 } finally {
     $env:GOOS, $env:GOARCH, $env:CGO_ENABLED = $oldOS, $oldArch, $oldCGO
+}
+
+foreach ($asset in $assets) {
+    $name = Split-Path -Leaf $asset
+    $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$hash  $name" | Set-Content -LiteralPath "$asset.sha256" -Encoding ascii
 }
 
 & (Join-Path $PSScriptRoot 'verify-release.ps1') -Version $Version -Commit $Commit -Directory $dir

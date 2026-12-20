@@ -8,6 +8,8 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $expectedGo = 'go' + (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../.go-version')).Trim()
+$versionText = $Version -creplace '^v', ''
+$numericVersion = ($versionText -split '-', 2)[0] + '.0'
 foreach ($arch in 'amd64', 'arm64') {
     $name = "OmniSSHAgent-windows-$arch.exe"
     $asset = Join-Path $Directory $name
@@ -33,8 +35,16 @@ foreach ($arch in 'amd64', 'arm64') {
         }
     }
 
+    $pe = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path -LiteralPath $asset).ProviderPath)
+    if ($pe.ProductName -cne 'OmniSSHAgent' -or $pe.OriginalFilename -cne 'OmniSSHAgent.exe' -or
+        $pe.ProductVersion -cne $versionText -or $pe.FileVersion -cne $versionText -or
+        $pe.ProductVersionRaw.ToString() -cne $numericVersion -or $pe.FileVersionRaw.ToString() -cne $numericVersion -or
+        $pe.IsPreRelease -ne $versionText.Contains('-')) {
+        throw "unexpected Windows VERSIONINFO for $name ($($pe.ProductName), $($pe.ProductVersion), $($pe.FileVersion))"
+    }
+
     $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
     $checksum = Get-Content -Raw -LiteralPath "$asset.sha256"
     if ($checksum.TrimEnd("`r", "`n") -cne "$hash  $name") { throw "invalid SHA-256 file for $name" }
-    Write-Host "Verified $name $expectedGo $Version $Commit vcs.modified=false SHA256=$hash"
+    Write-Host "Verified $name $expectedGo $Version $Commit vcs.modified=false VERSIONINFO=$versionText SHA256=$hash"
 }
