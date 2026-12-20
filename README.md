@@ -368,7 +368,8 @@ OmniSSHAgent does not provide a persistent key store.
 
 ## Build from source
 
-Go 1.25.6 is required.
+The module requires Go 1.25.6 or newer. Windows CI and release builds use
+Go 1.27.5, pinned in [`.go-version`](.go-version).
 
 ```powershell
 go build -trimpath -o OmniSSHAgent-console.exe ./cmd/omnisshagent

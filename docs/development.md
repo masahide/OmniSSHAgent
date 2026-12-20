@@ -1,6 +1,9 @@
 # Development
 
-OmniSSHAgent is a Windows-only Go 1.25.6 module. `internal/backend` defines the
+OmniSSHAgent targets Windows. The module minimum is Go 1.25.6. Windows CI and
+release builds use Go 1.27.5 from [`.go-version`](../.go-version).
+
+`internal/backend` defines the
 SSH Agent contract and contains the external OpenSSH client and embedded
 ephemeral keyring; `internal/interfaces` contains OpenSSH Named Pipe, Pageant,
 and Cygwin adapters; `internal/app` owns state and lifecycle; and
@@ -62,10 +65,30 @@ integration test with:
 ./scripts/test-installer.ps1
 ```
 
-Pushing a `v*` tag runs `.github/workflows/release.yml`, injects the tag,
-commit, and UTC build time, and publishes the amd64 and arm64 executables plus
-checksums to GitHub Releases. The installer URL in the README becomes usable
-after that tagged release succeeds.
+## Release checks
+
+Use PowerShell 7.3 or newer and the pinned Go toolchain. Run from a clean
+checkout at a version tag. The following commands run locally without
+publishing. Use a new output directory outside the checkout for each run.
+
+```powershell
+$env:GOTOOLCHAIN = 'go' + (Get-Content -Raw .go-version).Trim()
+./scripts/check-go.ps1
+./scripts/test-release-checks.ps1
+./scripts/test-installer.ps1
+$tag = git describe --tags --exact-match HEAD
+if ($LASTEXITCODE -ne 0) { throw 'Check out a release tag first' }
+$out = Join-Path ([IO.Path]::GetTempPath()) ("OmniSSHAgent-" + [guid]::NewGuid())
+./scripts/build-release.ps1 -Version $tag -Commit (git rev-parse HEAD) -OutputDirectory $out
+```
+
+Pushing a version tag such as `v1.1.1` runs `.github/workflows/release.yml`.
+The job checks formatting, vet, tests and installer integration before building.
+Both builds embed the tag, commit and UTC build time. The job verifies each
+executable's Go version, module version, target, Git revision, clean worktree
+stamp and SHA-256 file before publishing the four assets on GitHub Releases.
+To check downloaded assets, run `./scripts/verify-release.ps1 -Version $tag
+-Commit (git rev-parse HEAD) -Directory $out` at the corresponding tag.
 
 Never log protocol payloads, private keys, passphrases, or signing data.
 Windows E2E steps are in [testing.md](testing.md).

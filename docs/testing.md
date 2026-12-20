@@ -42,6 +42,11 @@ Run an 8-hour soak with repeated list and signing requests before release.
 This soak is a manual release-owner check and remains pending until its result
 is recorded.
 
+For the [release checks](development.md#release-checks), a temporary Go module
+exercises syntax and formatting errors, a vet diagnostic, a failing test and
+a successful run. Only the valid fixture may reach the build step. This
+check runs in Windows CI without publishing credentials.
+
 The live Cygwin path has a build-tagged test. Start OmniSSHAgent with an
 isolated configuration, point the environment variable at its socket
 description, and run:

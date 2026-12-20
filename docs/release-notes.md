@@ -1,5 +1,20 @@
 # Release notes
 
+## v1.1.1
+
+- OmniSSHAgent checks both the Cygwin socket and its owner marker at exit.
+  Replaced or changed files are left in place. [#84](https://github.com/masahide/OmniSSHAgent/issues/84)
+- **Manage keys** shows the running agent and its external pipe when applicable.
+  After changing the backend or its policy, save, quit and relaunch before
+  adding or removing keys. [#85](https://github.com/masahide/OmniSSHAgent/issues/85)
+- Key imports and agent requests run in the background. Closing the dialog
+  cancels pending pipe requests. Reopen or refresh the list before retrying
+  a change that may already have reached the agent.
+  [#78](https://github.com/masahide/OmniSSHAgent/issues/78)
+- Windows amd64 and arm64 builds use Go 1.27.5. Release checks verify the tag,
+  revision, architecture, clean Git state and SHA-256 files for both downloads.
+  [#88](https://github.com/masahide/OmniSSHAgent/issues/88)
+
 ## Windows MVP
 
 This release is a breaking rebuild around the Windows OpenSSH agent. Wails,
