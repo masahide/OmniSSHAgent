@@ -19,6 +19,9 @@ jobs:
         with:
           go-version-file: .go-version
           cache: true
+          cache-dependency-path: |
+            go.sum
+            scripts/releaseversion/go.sum
       - name: Check Go version, formatting, vet and tests
         shell: pwsh
         run: ./scripts/check-go.ps1

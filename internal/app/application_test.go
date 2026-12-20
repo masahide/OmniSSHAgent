@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/masahide/OmniSSHAgent/internal/interfaces"
@@ -127,7 +128,7 @@ func TestPageantCygwinTrayStopInAnyOrder(t *testing.T) {
 		{"tray", "cygwin", "pageant"},
 	}
 	for _, order := range orders {
-		t.Run(order[0]+"-"+order[1]+"-"+order[2], func(t *testing.T) {
+		checkShutdown := func(t *testing.T) {
 			stopped := make(chan string, 3)
 			delayByName := map[string]time.Duration{
 				order[0]: 0,
@@ -155,6 +156,11 @@ func TestPageantCygwinTrayStopInAnyOrder(t *testing.T) {
 					t.Fatalf("stop order=%v, want %v", actual, order)
 				}
 			}
+		}
+		t.Run(order[0]+"-"+order[1]+"-"+order[2], func(t *testing.T) {
+			// Advance the test clock only when all components are blocked.
+			// A busy Windows scheduler can otherwise reorder the timers.
+			synctest.Test(t, checkShutdown)
 		})
 	}
 }

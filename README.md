@@ -138,6 +138,11 @@ and an auto-deny timeout. Unsupported key constraint extensions are rejected.
 
 ## Install
 
+The [Windows downloads](https://github.com/masahide/OmniSSHAgent/releases/latest)
+are currently **unsigned**. We are preparing an application to the
+[SignPath Foundation](https://signpath.org/). See our
+[Code signing policy](CODE_SIGNING.md) for release checks and privacy information.
+
 Open Windows PowerShell or PowerShell 7. Do not use Command Prompt or Git Bash
 for the installer command.
 
@@ -149,12 +154,6 @@ Confirm the current shell:
 
 The command must return `powershell` or `pwsh`.
 
-Install OmniSSHAgent:
-
-```powershell
-irm https://raw.githubusercontent.com/masahide/OmniSSHAgent/main/install.ps1 | iex
-```
-
 Administrator privileges are not required. The installer:
 
 - Downloads the latest Windows x86-64 or ARM64 release for this machine
@@ -163,9 +162,15 @@ Administrator privileges are not required. The installer:
 - Creates a Start menu shortcut
 - Starts the notification-area application
 
-Run the same command again to update. The installer asks a running
-OmniSSHAgent process to shut down cleanly, replaces the executable, and starts
-the new version.
+Updates stop the installed agent, replace the executable and start the new
+version. In embedded mode, you will need to add your keys again after the
+restart.
+
+Run this command to install or update OmniSSHAgent:
+
+```powershell
+irm https://raw.githubusercontent.com/masahide/OmniSSHAgent/main/install.ps1 | iex
+```
 
 ## First run and notification-area menu
 
