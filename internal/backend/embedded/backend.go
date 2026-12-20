@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"sync"
 	"time"
@@ -270,23 +269,7 @@ func (b *Backend) Extension(extensionType string, contents []byte) ([]byte, erro
 }
 
 func (b *Backend) Signers() ([]ssh.Signer, error) {
-	return b.signersWithCaller(backend.CallerInfo{})
-}
-
-func (b *Backend) signersWithCaller(caller backend.CallerInfo) ([]ssh.Signer, error) {
-	keys, err := b.List()
-	if err != nil {
-		return nil, err
-	}
-	signers := make([]ssh.Signer, 0, len(keys))
-	for _, k := range keys {
-		signers = append(signers, &gatedSigner{
-			backend: b,
-			caller:  caller,
-			pub:     k,
-		})
-	}
-	return signers, nil
+	return backend.SignersFor(b)
 }
 
 func (b *Backend) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature, error) {
@@ -556,36 +539,5 @@ func (c *callerBoundBackend) SignWithFlags(key ssh.PublicKey, data []byte, flags
 }
 
 func (c *callerBoundBackend) Signers() ([]ssh.Signer, error) {
-	return c.Backend.signersWithCaller(c.caller)
-}
-
-type gatedSigner struct {
-	backend *Backend
-	caller  backend.CallerInfo
-	pub     ssh.PublicKey
-}
-
-var _ ssh.AlgorithmSigner = (*gatedSigner)(nil)
-
-func (s *gatedSigner) PublicKey() ssh.PublicKey {
-	return s.pub
-}
-
-func (s *gatedSigner) Sign(_ io.Reader, data []byte) (*ssh.Signature, error) {
-	return s.backend.signWithCaller(s.pub, data, 0, s.caller)
-}
-
-func (s *gatedSigner) SignWithAlgorithm(_ io.Reader, data []byte, algorithm string) (*ssh.Signature, error) {
-	var flags agent.SignatureFlags
-	switch algorithm {
-	case "", s.pub.Type():
-		flags = 0
-	case ssh.KeyAlgoRSASHA256:
-		flags = agent.SignatureFlagRsaSha256
-	case ssh.KeyAlgoRSASHA512:
-		flags = agent.SignatureFlagRsaSha512
-	default:
-		return nil, fmt.Errorf("agent: unsupported signature algorithm %q", algorithm)
-	}
-	return s.backend.signWithCaller(s.pub, data, flags, s.caller)
+	return backend.SignersFor(c)
 }

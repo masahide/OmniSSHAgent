@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/Microsoft/go-winio"
@@ -16,10 +18,15 @@ import (
 
 type Dialer func(context.Context, string) (io.ReadWriteCloser, error)
 
+// Approval prompts in external agents may take much longer than dialing.
+const defaultRequestTimeout = 2 * time.Minute
+
 type Client struct {
-	pipePath string
-	timeout  time.Duration
-	dial     Dialer
+	ctx            context.Context
+	requestTimeout time.Duration
+	pipePath       string
+	timeout        time.Duration
+	dial           Dialer
 }
 
 func New(pipePath string, timeout time.Duration) *Client {
@@ -29,106 +36,114 @@ func New(pipePath string, timeout time.Duration) *Client {
 }
 
 func NewWithDialer(pipePath string, timeout time.Duration, dial Dialer) *Client {
-	return &Client{pipePath: NormalizePipePath(pipePath), timeout: timeout, dial: dial}
+	return &Client{
+		ctx: context.Background(), pipePath: NormalizePipePath(pipePath), dial: dial,
+		timeout: timeout, requestTimeout: defaultRequestTimeout,
+	}
 }
 
 func NormalizePipePath(path string) string {
-	if len(path) >= len(`\\.\pipe\`) && path[:len(`\\.\pipe\`)] == `\\.\pipe\` {
+	const prefix = `\\.\pipe\`
+	if len(path) >= len(prefix) && strings.EqualFold(path[:len(prefix)], prefix) {
 		return path
 	}
-	return `\\.\pipe\` + path
+	return prefix + path
 }
 
-func (c *Client) connect() (agent.ExtendedAgent, io.Closer, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
-	defer cancel()
-	conn, err := c.dial(ctx, c.pipePath)
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, nil, &backend.Error{Kind: backend.ErrorTimeout, Operation: "connect", Err: err}
-		}
-		return nil, nil, &backend.Error{Kind: backend.ErrorUnavailable, Operation: "connect", Err: err}
+func (c *Client) WithContext(ctx context.Context) backend.Backend {
+	scoped := *c
+	scoped.ctx = ctx
+	return &scoped
+}
+
+// Each operation owns one connection. Closing it interrupts both pending
+// reads and writes, including a peer that accepted but never replied.
+func request[T any](c *Client, op string, perform func(agent.ExtendedAgent) (T, error)) (T, error) {
+	var zero T
+	if err := c.ctx.Err(); err != nil {
+		return zero, err
 	}
-	return agent.NewClient(conn), conn, nil
+	dialCtx, cancelDial := context.WithTimeout(c.ctx, c.timeout)
+	conn, err := c.dial(dialCtx, c.pipePath)
+	cancelDial()
+	if err != nil {
+		if c.ctx.Err() != nil {
+			return zero, c.ctx.Err()
+		}
+		kind := backend.ErrorUnavailable
+		if errors.Is(err, context.DeadlineExceeded) {
+			kind = backend.ErrorTimeout
+		}
+		return zero, &backend.Error{Kind: kind, Operation: "connect", Err: err}
+	}
+	ctx, cancel := context.WithTimeout(c.ctx, c.requestTimeout)
+	defer cancel()
+	closeConn := sync.OnceFunc(func() { _ = conn.Close() })
+	defer closeConn()
+	stop := context.AfterFunc(ctx, closeConn)
+	defer stop()
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	result, err := perform(agent.NewClient(conn))
+	if err != nil && ctx.Err() != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return zero, &backend.Error{Kind: backend.ErrorTimeout, Operation: op, Err: ctx.Err()}
+		}
+		return zero, ctx.Err()
+	}
+	return result, err
+}
+
+func (c *Client) change(op string, perform func(agent.ExtendedAgent) error) error {
+	_, err := request(c, op, func(a agent.ExtendedAgent) (struct{}, error) {
+		return struct{}{}, perform(a)
+	})
+	return err
 }
 
 func (c *Client) List() ([]*agent.Key, error) {
-	a, conn, err := c.connect()
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-	return a.List()
+	return request(c, "list", agent.ExtendedAgent.List)
 }
+
 func (c *Client) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature, error) {
-	a, conn, err := c.connect()
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-	return a.Sign(key, data)
+	return request(c, "sign", func(a agent.ExtendedAgent) (*ssh.Signature, error) {
+		return a.Sign(key, data)
+	})
 }
+
 func (c *Client) SignWithFlags(key ssh.PublicKey, data []byte, flags agent.SignatureFlags) (*ssh.Signature, error) {
-	a, conn, err := c.connect()
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-	return a.SignWithFlags(key, data, flags)
+	return request(c, "sign", func(a agent.ExtendedAgent) (*ssh.Signature, error) {
+		return a.SignWithFlags(key, data, flags)
+	})
 }
+
 func (c *Client) Add(key agent.AddedKey) error {
-	a, conn, err := c.connect()
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	return a.Add(key)
+	return c.change("add", func(a agent.ExtendedAgent) error { return a.Add(key) })
 }
+
 func (c *Client) Remove(key ssh.PublicKey) error {
-	a, conn, err := c.connect()
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	return a.Remove(key)
+	return c.change("remove", func(a agent.ExtendedAgent) error { return a.Remove(key) })
 }
+
 func (c *Client) RemoveAll() error {
-	a, conn, err := c.connect()
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	return a.RemoveAll()
+	return c.change("remove all", agent.ExtendedAgent.RemoveAll)
 }
+
 func (c *Client) Lock(passphrase []byte) error {
-	a, conn, err := c.connect()
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	return a.Lock(passphrase)
+	return c.change("lock", func(a agent.ExtendedAgent) error { return a.Lock(passphrase) })
 }
+
 func (c *Client) Unlock(passphrase []byte) error {
-	a, conn, err := c.connect()
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	return a.Unlock(passphrase)
+	return c.change("unlock", func(a agent.ExtendedAgent) error { return a.Unlock(passphrase) })
 }
+
 func (c *Client) Signers() ([]ssh.Signer, error) {
-	a, conn, err := c.connect()
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-	return a.Signers()
+	return backend.SignersFor(c)
 }
+
 func (c *Client) Extension(extensionType string, contents []byte) ([]byte, error) {
-	a, conn, err := c.connect()
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-	return a.Extension(extensionType, contents)
+	return request(c, "extension", func(a agent.ExtendedAgent) ([]byte, error) {
+		return a.Extension(extensionType, contents)
+	})
 }

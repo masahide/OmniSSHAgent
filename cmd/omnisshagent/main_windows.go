@@ -126,7 +126,7 @@ func run(args []string) int {
 func newBackend(ctx context.Context, runtimeConfig config.RuntimeConfig) (backend.Backend, error) {
 	switch runtimeConfig.BackendType {
 	case config.BackendWindowsOpenSSH:
-		return openssh.New(runtimeConfig.BackendPipePath, runtimeConfig.ConnectTimeout), nil
+		return openssh.New(runtimeConfig.BackendPipePath, runtimeConfig.ConnectTimeout).WithContext(ctx), nil
 	case config.BackendEmbedded:
 		return embedded.NewWithOptions(embedded.Options{
 			Context:         ctx,
