@@ -228,7 +228,9 @@ Choose this option when keys should be available only while OmniSSHAgent is
 running, including workflows where KeePassXC adds keys on database unlock and
 removes them on lock.
 
-Set the backend type through Settings or in `config.toml`:
+Select the backend in Settings or edit only the `type` field in the existing
+`[backend]` section of `config.toml`. Keep the other sections of the
+[complete file](configuration.md#embedded-backend).
 
 ```toml
 [backend]
@@ -237,8 +239,9 @@ type = "embedded"
 
 The embedded backend does not import legacy key paths, Credential Manager
 entries, or passphrases. It does not restore keys after OmniSSHAgent restarts.
-Add keys again through `ssh-add`, KeePassXC, or **Manage keys** after each new
-process start as required.
+After saving, quit and relaunch OmniSSHAgent. Check that **Manage keys** shows
+the embedded agent before importing keys. Add keys again through `ssh-add`,
+KeePassXC, or **Manage keys** after each new process start as required.
 
 Embedded mode must own `\\.\pipe\openssh-ssh-agent`. OmniSSHAgent never stops
 or disables the Windows OpenSSH Authentication Agent automatically. From an

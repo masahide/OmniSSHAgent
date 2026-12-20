@@ -100,7 +100,7 @@ func TestAddKeyFromFile(t *testing.T) {
 	}
 
 	b := testutil.NewBackend()
-	if err := addKeyFromFile(b, plainPath, nil); err != nil {
+	if err := addKeyFromFile(b.Add, plainPath, nil); err != nil {
 		t.Fatal(err)
 	}
 	keys, err := b.List()
@@ -112,7 +112,7 @@ func TestAddKeyFromFile(t *testing.T) {
 	}
 
 	asked := false
-	if err := addKeyFromFile(b, encryptedPath, func() ([]byte, bool) {
+	if err := addKeyFromFile(b.Add, encryptedPath, func() ([]byte, bool) {
 		asked = true
 		return []byte("secret"), true
 	}); err != nil {
@@ -121,7 +121,7 @@ func TestAddKeyFromFile(t *testing.T) {
 	if !asked {
 		t.Fatal("passphrase was not requested")
 	}
-	if err := addKeyFromFile(b, filepath.Join(dir, "id.ppk"), nil); err == nil {
+	if err := addKeyFromFile(b.Add, filepath.Join(dir, "id.ppk"), nil); err == nil {
 		t.Fatal("expected ppk rejection")
 	}
 
@@ -148,7 +148,7 @@ func TestAddKeyFromFileCanceledPassphrase(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := testutil.NewBackend()
-	err = addKeyFromFile(b, path, func() ([]byte, bool) { return nil, false })
+	err = addKeyFromFile(b.Add, path, func() ([]byte, bool) { return nil, false })
 	if !errors.Is(err, errDialogCanceled) {
 		t.Fatalf("err=%v", err)
 	}

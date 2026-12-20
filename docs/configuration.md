@@ -29,7 +29,10 @@ level = "info"
 - `backend.type` accepts `windows-openssh` or `embedded`.
 - With `windows-openssh`, `backend.pipe` accepts a short name or a full
   `\\.\pipe\...` path, and `backend.connect_timeout` must be a positive Go
-  duration.
+  duration. The default is `5s` for establishing a connection. Each connected
+  request has a separate two-minute limit for reads, writes and interactive
+  approval by the external agent. Closing **Manage keys** cancels its pending
+  pipe request. Quitting OmniSSHAgent cancels all pending backend requests.
 - With `embedded`, `backend.pipe` and `backend.connect_timeout` are ignored.
   They may remain in the file so switching back preserves the external backend
   settings. OmniSSHAgent exposes the fixed `\\.\pipe\openssh-ssh-agent` pipe.
@@ -60,12 +63,36 @@ level = "info"
 
 ## Embedded backend
 
-The minimal embedded configuration is:
+In an existing configuration, change `type` under `[backend]` and leave the
+other sections intact. A complete example follows.
 
 ```toml
+version = 1
+
 [backend]
 type = "embedded"
+pipe = "openssh-ssh-agent"
+connect_timeout = "5s"
+
+[interfaces.pageant]
+enabled = true
+
+[interfaces.cygwin]
+enabled = true
+socket_path = ""
+
+[tray]
+show_sign_notifications = false
+
+[logging]
+level = "info"
 ```
+
+Save the change, quit and relaunch OmniSSHAgent. From Settings or the tray,
+open **Manage keys** and verify the active agent before importing a key.
+Unsaved backend edits, a saved change awaiting restart, or settings that
+cannot be verified disable **Add** and **Remove**. **Refresh** reads the
+active agent. External agents may require their own key manager for changes.
 
 The embedded keyring is process-local and ephemeral:
 

@@ -12,52 +12,36 @@ jobs:
   release:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version-file: go.mod
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
           cache: true
-      - name: Verify
+      - name: Check Go version, formatting, vet and tests
+        shell: pwsh
+        run: ./scripts/check-go.ps1
+      - name: Installer integration
+        shell: pwsh
+        run: ./scripts/test-installer.ps1
+      - name: Build and verify both executables and checksums
         shell: pwsh
         run: |
-          $unformatted = @(gofmt -l cmd internal)
-          if ($unformatted.Count -gt 0) {
-            $unformatted | ForEach-Object { Write-Error "gofmt required: $_" }
-            throw "gofmt check failed"
-          }
-          go vet ./...
-          go test ./...
-          ./scripts/test-installer.ps1
-      - name: Build release
-        shell: pwsh
-        run: |
-          $version = "${{ github.ref_name }}"
-          $commit = "${{ github.sha }}"
-          $buildTime = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-          $ldflags = "-H=windowsgui -X github.com/masahide/OmniSSHAgent/internal/cli.Version=$version -X github.com/masahide/OmniSSHAgent/internal/cli.Commit=$commit -X github.com/masahide/OmniSSHAgent/internal/cli.BuildTime=$buildTime"
-          foreach ($arch in @("amd64", "arm64")) {
-            $asset = "OmniSSHAgent-windows-$arch.exe"
-            $env:GOOS = "windows"
-            $env:GOARCH = $arch
-            go build -trimpath -ldflags="$ldflags" -o $asset ./cmd/omnisshagent
-            if ($LASTEXITCODE -ne 0) {
-              throw "release build failed for windows/$arch"
-            }
-            $hash = (Get-FileHash $asset -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  $asset" | Set-Content -Encoding ascii "$asset.sha256"
-          }
-          Remove-Item Env:GOOS -ErrorAction SilentlyContinue
-          Remove-Item Env:GOARCH -ErrorAction SilentlyContinue
+          ./scripts/build-release.ps1 -Version $env:GITHUB_REF_NAME -Commit $env:GITHUB_SHA `
+            -OutputDirectory (Join-Path $env:RUNNER_TEMP 'OmniSSHAgent-release')
       - name: Publish GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ github.ref_name }}" `
+          Set-Location -LiteralPath (Join-Path $env:RUNNER_TEMP 'OmniSSHAgent-release')
+          gh release create $env:GITHUB_REF_NAME `
             OmniSSHAgent-windows-amd64.exe `
             OmniSSHAgent-windows-amd64.exe.sha256 `
             OmniSSHAgent-windows-arm64.exe `
             OmniSSHAgent-windows-arm64.exe.sha256 `
-            --repo "${{ github.repository }}" `
-            --title "${{ github.ref_name }}" `
-            --generate-notes
+            --repo $env:GITHUB_REPOSITORY --verify-tag `
+            --title $env:GITHUB_REF_NAME --generate-notes
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub release creation failed' }

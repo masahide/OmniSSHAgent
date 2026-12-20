@@ -99,7 +99,9 @@ recover without being restarted.
 ## Optional embedded backend
 
 Use the embedded backend when keys should exist only for the lifetime of the
-OmniSSHAgent process. Set the backend type in Settings or in `config.toml`:
+OmniSSHAgent process. Select **Embedded ephemeral agent** in Settings or edit
+the existing `[backend]` section of `config.toml`. This excerpt changes one
+field. Keep the other sections of the [complete file](docs/configuration.md#embedded-backend).
 
 ```toml
 [backend]
@@ -186,12 +188,20 @@ The notification-area menu provides:
 - Open log directory
 - Quit
 
-**Settings** opens a native dialog for the same options as `config.toml`, plus
-**Manage keys** to add or remove keys in the selected SSH agent backend.
-Interface and backend changes apply after OmniSSHAgent is restarted. Adding a
-key asks for the passphrase if the file is encrypted; neither the passphrase nor
-the private-key path is stored. In embedded mode, the loaded key is retained
-only in process memory.
+Open **Manage keys** from the tray or **Settings**. Check the active external
+pipe or embedded agent shown above the list. If you change the backend, pipe,
+timeout or embedded key policy, **Add** and **Remove** stay disabled until you
+apply the change, quit OmniSSHAgent and start it again. You can also undo
+pending edits. **Refresh** always lists the running agent's keys.
+
+**Add** asks for a passphrase for encrypted key files. OmniSSHAgent does not
+save the passphrase or file path. The embedded agent holds keys in process
+memory. An external agent controls retention and may refuse **Add** or
+**Remove**. Use that agent's own key manager in that case.
+
+You can close the dialog while a request is pending. A change already sent
+to an external agent may still take effect. Reopen the dialog and check the
+list before retrying.
 
 The **Start with Windows** setting registers OmniSSHAgent for the current user
 and does not require administrator privileges.
@@ -351,12 +361,15 @@ OmniSSHAgent does not provide a persistent key store.
   Windows user
 - The Cygwin-compatible TCP listener binds only to `127.0.0.1`
 - Cygwin connections require the socket descriptor nonce handshake
+- On exit, OmniSSHAgent leaves the descriptor and its `.owner` file in place
+  if either has changed or ownership cannot be verified
 - Pageant shared-memory sizes and SSH agent message lengths are validated
 - Interfaces are isolated so one listener failure does not stop unrelated ones
 
 ## Build from source
 
-Go 1.25.6 is required.
+The module requires Go 1.25.6 or newer. Windows CI and release builds use
+Go 1.27.5, pinned in [`.go-version`](.go-version).
 
 ```powershell
 go build -trimpath -o OmniSSHAgent-console.exe ./cmd/omnisshagent

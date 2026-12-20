@@ -15,6 +15,12 @@ $env:GOARCH = 'arm64'
 go build -trimpath -ldflags="-H=windowsgui" -o OmniSSHAgent-windows-arm64.exe ./cmd/omnisshagent
 ```
 
+The tray tests use hidden Win32 windows, temporary settings and an isolated
+named pipe. They check the running key target before and after a restart,
+cancel a connected request with no reply, reopen the dialog, and dispatch
+Quit while another request is pending. The Cygwin tests replace or modify
+each file in a disposable socket pair and check contents and attributes.
+
 ## Windows E2E
 
 1. Start `ssh-agent`, add a disposable test key, and run OmniSSHAgent.
@@ -35,6 +41,11 @@ go build -trimpath -ldflags="-H=windowsgui" -o OmniSSHAgent-windows-arm64.exe ./
 Run an 8-hour soak with repeated list and signing requests before release.
 This soak is a manual release-owner check and remains pending until its result
 is recorded.
+
+For the [release checks](development.md#release-checks), a temporary Go module
+exercises syntax and formatting errors, a vet diagnostic, a failing test and
+a successful run. Only the valid fixture may reach the build step. This
+check runs in Windows CI without publishing credentials.
 
 The live Cygwin path has a build-tagged test. Start OmniSSHAgent with an
 isolated configuration, point the environment variable at its socket

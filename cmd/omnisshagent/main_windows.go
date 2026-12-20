@@ -73,7 +73,10 @@ func run(args []string) int {
 	}()
 	t := tray.New(configPath, logDir, cancel)
 	trayDone := make(chan error, 1)
-	go func() { trayDone <- t.Run(ctx) }()
+	go func() {
+		defer close(trayDone)
+		trayDone <- t.Run(ctx)
+	}()
 
 	_, createErr := config.CreateDefault(configPath)
 	runtimeConfig, configErr := config.LoadRuntime(configPath)
@@ -92,7 +95,7 @@ func run(args []string) int {
 			logger.Error("backend initialization error", "error", backendErr)
 			t.SetState(app.StateDegraded)
 		} else {
-			t.SetBackend(backendClient)
+			t.SetBackend(backendClient, runtimeConfig)
 			application = app.New(newComponents(runtimeConfig, backendClient, logger), t, logger)
 			application.Run(ctx)
 		}
@@ -126,7 +129,7 @@ func run(args []string) int {
 func newBackend(ctx context.Context, runtimeConfig config.RuntimeConfig) (backend.Backend, error) {
 	switch runtimeConfig.BackendType {
 	case config.BackendWindowsOpenSSH:
-		return openssh.New(runtimeConfig.BackendPipePath, runtimeConfig.ConnectTimeout), nil
+		return openssh.New(runtimeConfig.BackendPipePath, runtimeConfig.ConnectTimeout).WithContext(ctx), nil
 	case config.BackendEmbedded:
 		return embedded.NewWithOptions(embedded.Options{
 			Context:         ctx,
