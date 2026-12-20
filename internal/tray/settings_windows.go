@@ -113,6 +113,10 @@ func validateSettings(cfg config.Config, configPath, userProfile string) error {
 }
 
 func (t *Tray) openSettings() {
+	if keysDlg != nil && keysDlg.hwnd != 0 {
+		setForegroundWindow.Call(keysDlg.hwnd)
+		return
+	}
 	if settingsDlg != nil && settingsDlg.hwnd != 0 {
 		setForegroundWindow.Call(settingsDlg.hwnd)
 		return

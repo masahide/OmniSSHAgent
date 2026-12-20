@@ -9,10 +9,19 @@ and Cygwin adapters; `internal/app` owns state and lifecycle; and
 The tray implementation uses a hidden normal top-level owner window, legacy
 notification callbacks, `SetForegroundWindow` before `TrackPopupMenu`, and
 menu selection through `WM_COMMAND`. Settings and Manage keys are modal Win32
-dialogs created on that same locked OS thread. They write `config.toml` and
-forward add/list/remove to `internal/backend`; they do not persist private-key
-paths, private keys, or passphrases. The embedded backend retains loaded keys
-only in process memory.
+dialogs created on that same locked OS thread. Settings writes `config.toml`.
+Manage keys snapshots the running backend, checks for pending changes and
+submits one job at a time. File reads, private-key parsing and backend calls
+run on a worker. A dialog-local timer handles prompts and results on the UI
+thread. Closing the dialog cancels its context and drops late results.
+
+The external client opens one connection per operation. Once connected,
+a separate two-minute request limit allows interactive approval. Cancellation
+closes the pipe to interrupt I/O. The worker clears mutable file and passphrase
+buffers before Add. The UI clears its edit and conversion buffers. This is
+best-effort cleanup since Go, Windows and parsers may keep internal copies.
+OmniSSHAgent does not persist private-key paths, private keys or passphrases.
+The embedded backend retains loaded keys only in process memory.
 
 Interactive signing confirmation dialogs (`internal/tray/confirm_windows.go`)
 run on a short-lived dedicated locked OS thread per prompt (serialized by the

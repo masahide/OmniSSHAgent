@@ -179,6 +179,8 @@ type Tray struct {
 	mu                 sync.Mutex
 	state              app.State
 	agent              backend.Backend
+	running            config.RuntimeConfig
+	ctx                context.Context
 	window, icon, menu uintptr
 	nid                notifyIconData
 	taskbarCreated     uint32
@@ -187,7 +189,7 @@ type Tray struct {
 }
 
 func New(configPath, logDirectory string, onQuit func()) *Tray {
-	return &Tray{configPath: configPath, logDirectory: logDirectory, onQuit: onQuit, state: app.StateDegraded}
+	return &Tray{configPath: configPath, logDirectory: logDirectory, onQuit: onQuit, state: app.StateDegraded, ctx: context.Background()}
 }
 
 func (t *Tray) SetState(state app.State) {
@@ -207,6 +209,7 @@ func (t *Tray) SetState(state app.State) {
 func (t *Tray) Run(ctx context.Context) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	t.ctx = ctx
 	activeMu.Lock()
 	if active != nil {
 		activeMu.Unlock()
@@ -254,7 +257,9 @@ func (t *Tray) initialize() error {
 	if window == 0 {
 		return winErr(callErr)
 	}
+	t.mu.Lock()
 	t.window = window
+	t.mu.Unlock()
 	showWindow.Call(window, swHide)
 	updateWindow.Call(window)
 	taskbarName, _ := windows.UTF16PtrFromString("TaskbarCreated")
@@ -431,7 +436,9 @@ func (t *Tray) close() {
 	}
 	if t.window != 0 {
 		destroyWindow.Call(t.window)
+		t.mu.Lock()
 		t.window = 0
+		t.mu.Unlock()
 	}
 	if t.icon != 0 {
 		destroyIcon.Call(t.icon)
@@ -466,7 +473,9 @@ func windowProc(window uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 				shellNotifyIcon.Call(nimDelete, uintptr(unsafe.Pointer(&t.nid)))
 				t.added = false
 			}
+			t.mu.Lock()
 			t.window = 0
+			t.mu.Unlock()
 			postQuitMessage.Call(0)
 			return 0
 		}

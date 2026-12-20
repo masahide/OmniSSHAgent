@@ -15,6 +15,12 @@ $env:GOARCH = 'arm64'
 go build -trimpath -ldflags="-H=windowsgui" -o OmniSSHAgent-windows-arm64.exe ./cmd/omnisshagent
 ```
 
+The tray tests use hidden Win32 windows, temporary settings and an isolated
+named pipe. They check the running key target before and after a restart,
+cancel a connected request with no reply, reopen the dialog, and dispatch
+Quit while another request is pending. The Cygwin tests replace or modify
+each file in a disposable socket pair and check contents and attributes.
+
 ## Windows E2E
 
 1. Start `ssh-agent`, add a disposable test key, and run OmniSSHAgent.

@@ -3,13 +3,16 @@
 package tray
 
 import (
-	"crypto/subtle"
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
+	"unsafe"
 
 	"github.com/masahide/OmniSSHAgent/internal/backend"
 	"golang.org/x/crypto/ssh"
@@ -23,18 +26,24 @@ const (
 	idAddKey      = 2202
 	idRemoveKey   = 2203
 	idPassEdit    = 2204
+	idRefreshKeys = 2205
+	idKeyTarget   = 2206
+	idKeyStatus   = 2207
 )
 
 var errPassphraseRequired = errors.New("passphrase required")
 
 type keysDialog struct {
-	tray    *Tray
-	owner   uintptr
-	m       metrics
-	hwnd    uintptr
-	list    uintptr
-	backend backend.Backend
-	keys    []*agent.Key
+	tray                                   *Tray
+	owner                                  uintptr
+	m                                      metrics
+	hwnd, list, status                     uintptr
+	addButton, removeButton, refreshButton uintptr
+	session                                keySession
+	cancel                                 context.CancelFunc
+	pending                                *keyTask
+	choosing                               bool
+	keys                                   []*agent.Key
 }
 
 type passwordDialog struct {
@@ -118,16 +127,24 @@ func formatDurationShort(d time.Duration) string {
 	return fmt.Sprintf("%dh%dm", hours, mins)
 }
 
-func clearBytes(b []byte) {
-	if len(b) == 0 {
-		return
+// The worker owns both buffers. Release them before contacting the agent,
+// including when parsing fails or the user cancels a password prompt.
+func parseImport(data []byte, askPass func() ([]byte, bool)) (any, error) {
+	defer clear(data)
+	key, err := parsePrivateKey(data, nil)
+	if !errors.Is(err, errPassphraseRequired) || askPass == nil {
+		return key, err
 	}
-	zeros := make([]byte, len(b))
-	subtle.ConstantTimeCopy(1, b, zeros)
+	pass, ok := askPass()
+	defer clear(pass)
+	if !ok {
+		return nil, errDialogCanceled
+	}
+	return parsePrivateKey(data, pass)
 }
 
-func addKeyFromFile(b backend.Backend, path string, askPass func() ([]byte, bool)) error {
-	if b == nil {
+func addKeyFromFile(add func(agent.AddedKey) error, path string, askPass func() ([]byte, bool)) error {
+	if add == nil {
 		return errors.New("the SSH agent backend is unavailable")
 	}
 	if strings.EqualFold(filepath.Ext(path), ".ppk") {
@@ -135,24 +152,14 @@ func addKeyFromFile(b backend.Backend, path string, askPass func() ([]byte, bool
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
+		clear(data)
 		return err
 	}
-	key, err := parsePrivateKey(data, nil)
-	if errors.Is(err, errPassphraseRequired) {
-		if askPass == nil {
-			return err
-		}
-		pass, ok := askPass()
-		if !ok {
-			return errDialogCanceled
-		}
-		defer clearBytes(pass)
-		key, err = parsePrivateKey(data, pass)
-	}
+	key, err := parseImport(data, askPass)
 	if err != nil {
 		return err
 	}
-	return b.Add(agent.AddedKey{PrivateKey: key, Comment: filepath.Base(path)})
+	return add(agent.AddedKey{PrivateKey: key, Comment: filepath.Base(path)})
 }
 
 func (t *Tray) openKeys(owner uintptr) {
@@ -160,12 +167,17 @@ func (t *Tray) openKeys(owner uintptr) {
 		setForegroundWindow.Call(keysDlg.hwnd)
 		return
 	}
-	b := t.backend()
-	if b == nil {
-		showError(owner, "Manage keys", errors.New("the SSH agent backend is unavailable until the configuration is valid"))
+	// A tray command can also arrive inside the Settings message loop.
+	// Keep its selection fixed for the duration of the key dialog.
+	if settingsDlg != nil && settingsDlg.tray == t && settingsDlg.hwnd != 0 {
+		owner = settingsDlg.hwnd
+	}
+	d, err := t.newKeysDialog(owner)
+	if err != nil {
+		showError(owner, "Manage keys", err)
 		return
 	}
-	d := &keysDialog{tray: t, owner: owner, m: newMetrics(), backend: b}
+	defer d.cancel()
 	keysDlg = d
 	defer func() {
 		if keysDlg == d {
@@ -179,53 +191,45 @@ func (t *Tray) openKeys(owner uintptr) {
 	runModal(owner, d.hwnd)
 }
 
-func (t *Tray) backend() backend.Backend {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.agent
-}
-
-func (t *Tray) SetBackend(b backend.Backend) {
-	t.mu.Lock()
-	t.agent = b
-	t.mu.Unlock()
-}
-
-func (d *keysDialog) create() error {
+func (d *keysDialog) create() (err error) {
 	m := d.m
-	hwnd, err := createPopup(keysClass, "Manage keys", m.s(492), m.s(360), d.owner, keysCallback)
+	label := "Active: " + d.session.label()
+	hwnd, err := createPopup(keysClass, "Manage keys — "+d.session.label(), m.s(492), m.s(360), d.owner, keysCallback)
 	if err != nil {
 		return err
 	}
 	d.hwnd = hwnd
+	defer func() {
+		if err != nil {
+			d.close()
+		}
+	}()
 	pad := m.s(12)
-	btnW := m.s(88)
-	btnH := m.s(24)
-	listH := m.s(240)
-	if d.list, err = d.child("ListBox", "", lbsNotify|lbsNoIntegralHeight|wsVScroll|wsHScroll|wsTabStop, wsExClientEdge, pad, pad, m.s(468), listH, idKeyList); err != nil {
-		destroyWindow.Call(hwnd)
-		d.hwnd = 0
+	if _, err = d.child("Edit", label, esAutoHScroll|esReadOnly|wsTabStop, 0, pad, pad, m.s(468), m.s(23), idKeyTarget); err != nil {
 		return err
 	}
-	buttonY := pad + listH + m.s(12)
-	if _, err = d.child("Button", "Add...", bsPushButton|wsTabStop, 0, pad, buttonY, btnW, btnH, idAddKey); err != nil {
-		destroyWindow.Call(hwnd)
-		d.hwnd = 0
+	if d.list, err = d.child("ListBox", "", lbsNotify|lbsNoIntegralHeight|wsVScroll|wsHScroll|wsTabStop, wsExClientEdge, pad, m.s(44), m.s(468), m.s(210), idKeyList); err != nil {
 		return err
 	}
-	if _, err = d.child("Button", "Remove", bsPushButton|wsTabStop, 0, pad+btnW+m.s(8), buttonY, btnW, btnH, idRemoveKey); err != nil {
-		destroyWindow.Call(hwnd)
-		d.hwnd = 0
+	if d.status, err = d.child("Static", "", 0, 0, pad, m.s(262), m.s(468), m.s(50), idKeyStatus); err != nil {
 		return err
 	}
-	if _, err = d.child("Button", "Close", bsDefPushButton|wsTabStop, 0, m.s(392), buttonY, btnW, btnH, idCancel); err != nil {
-		destroyWindow.Call(hwnd)
-		d.hwnd = 0
+	button := func(text string, x int32, style uint32, id uintptr) (uintptr, error) {
+		return d.child("Button", text, style|wsTabStop, 0, m.s(x), m.s(320), m.s(88), m.s(24), id)
+	}
+	if d.addButton, err = button("Add...", 12, bsPushButton, idAddKey); err != nil {
 		return err
 	}
-	if err := d.refresh(); err != nil {
-		showError(d.hwnd, "Manage keys", err)
+	if d.removeButton, err = button("Remove", 108, bsPushButton, idRemoveKey); err != nil {
+		return err
 	}
+	if d.refreshButton, err = button("Refresh", 204, bsPushButton, idRefreshKeys); err != nil {
+		return err
+	}
+	if _, err = button("Close", 392, bsDefPushButton, idCancel); err != nil {
+		return err
+	}
+	d.begin("Loading keys…", nil)
 	return nil
 }
 
@@ -238,47 +242,11 @@ func (d *keysDialog) child(class, title string, style, ex uint32, x, y, w, h int
 	return hwnd, nil
 }
 
-func (d *keysDialog) refresh() error {
-	now := time.Now()
-	var keys []*agent.Key
-	var labels []string
-
-	if lister, ok := d.backend.(backend.MetadataLister); ok {
-		metas, err := lister.ListMetadata()
-		if err != nil {
-			return err
-		}
-		keys = make([]*agent.Key, 0, len(metas))
-		labels = make([]string, 0, len(metas))
-		for i := range metas {
-			if metas[i].Key == nil {
-				continue
-			}
-			keys = append(keys, metas[i].Key)
-			labels = append(labels, formatListedKeyWithMeta(metas[i].Key, &metas[i], now))
-		}
-	} else {
-		listed, err := d.backend.List()
-		if err != nil {
-			return err
-		}
-		keys = listed
-		labels = make([]string, 0, len(keys))
-		for _, key := range keys {
-			labels = append(labels, formatListedKeyWithMeta(key, nil, now))
-		}
-	}
-
-	d.keys = keys
-	listReset(d.list)
-	for _, label := range labels {
-		listAdd(d.list, label)
-	}
-	listUpdateHorizontalExtent(d.list, d.m.font, labels)
-	return nil
-}
-
 func (d *keysDialog) add() {
+	if !d.canChange() {
+		return
+	}
+	d.choosing = true
 	initialDir := os.Getenv("USERPROFILE")
 	if initialDir != "" {
 		initialDir = filepath.Join(initialDir, ".ssh")
@@ -291,37 +259,23 @@ func (d *keysDialog) add() {
 		[]string{"Private key files", "*.*", "All files", "*.*"},
 		true,
 	)
-	if !ok {
-		return
-	}
-	err := addKeyFromFile(d.backend, path, func() ([]byte, bool) {
-		return promptPassphrase(d.hwnd, filepath.Base(path))
-	})
-	if err != nil {
-		if errors.Is(err, errDialogCanceled) {
-			return
-		}
-		showError(d.hwnd, "Add key", err)
-		return
-	}
-	if err := d.refresh(); err != nil {
-		showError(d.hwnd, "Manage keys", err)
+	d.choosing = false
+	if ok && d.hwnd != 0 {
+		d.begin("Adding key…", addFile(path))
 	}
 }
 
 func (d *keysDialog) remove() {
+	if !d.canChange() {
+		return
+	}
 	index := listIndex(d.list)
 	if index < 0 || index >= len(d.keys) {
 		showError(d.hwnd, "Remove key", errors.New("select a key to remove"))
 		return
 	}
-	if err := d.backend.Remove(d.keys[index]); err != nil {
-		showError(d.hwnd, "Remove key", err)
-		return
-	}
-	if err := d.refresh(); err != nil {
-		showError(d.hwnd, "Manage keys", err)
-	}
+	key := d.keys[index]
+	d.begin("Removing key…", func(s keySession, _ *keyTask) error { return s.remove(key) })
 }
 
 func (d *keysDialog) close() {
@@ -337,8 +291,16 @@ func keysWindowProc(window uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 		return result
 	}
 	switch msg {
+	case wmTimer:
+		if wParam == keyTimerID {
+			d.poll()
+			return 0
+		}
 	case wmCommand:
 		switch commandID(wParam) {
+		case idRefreshKeys:
+			d.begin("Loading keys…", nil)
+			return 0
 		case idAddKey:
 			d.add()
 			return 0
@@ -353,6 +315,9 @@ func keysWindowProc(window uintptr, msg uint32, wParam, lParam uintptr) uintptr 
 		d.close()
 		return 0
 	case wmDestroy:
+		d.cancel()
+		killTimer.Call(window, keyTimerID)
+		d.pending = nil
 		d.hwnd = 0
 		if keysDlg == d {
 			keysDlg = nil
@@ -403,25 +368,38 @@ func promptPassphrase(owner uintptr, name string) ([]byte, bool) {
 	for _, child := range []uintptr{edit} {
 		setChildFont(child, m.font)
 	}
-	runModal(owner, hwnd)
+	runModalWithFocus(owner, hwnd, edit)
 	if !d.ok {
-		clearBytes(d.secret)
+		clear(d.secret)
 		return nil, false
 	}
 	return d.secret, true
 }
 
+// Avoid passing a passphrase through windowText and immutable Go strings.
+func passwordBytes(edit uintptr) []byte {
+	n, _, _ := sendMessage.Call(edit, wmGetTextLength, 0, 0)
+	buf := make([]uint16, n+1)
+	defer clear(buf)
+	count, _, _ := sendMessage.Call(edit, wmGetText, n+1, uintptr(unsafe.Pointer(&buf[0])))
+	runes := utf16.Decode(buf[:count])
+	defer clear(runes)
+	// Each UTF-16 code unit encodes to at most three UTF-8 bytes.
+	secret := make([]byte, 0, 3*count)
+	for _, r := range runes {
+		secret = utf8.AppendRune(secret, r)
+	}
+	return secret
+}
+
 func (d *passwordDialog) accept() {
-	text := windowText(d.edit)
-	d.secret = []byte(text)
+	d.secret = passwordBytes(d.edit)
 	d.ok = true
-	setWindowText(d.edit, "")
 	destroyWindow.Call(d.hwnd)
 }
 
 func (d *passwordDialog) cancel() {
 	d.ok = false
-	setWindowText(d.edit, "")
 	destroyWindow.Call(d.hwnd)
 }
 
@@ -445,6 +423,12 @@ func passwordWindowProc(window uintptr, msg uint32, wParam, lParam uintptr) uint
 		d.cancel()
 		return 0
 	case wmDestroy:
+		if d.edit != 0 {
+			const emEmptyUndoBuffer = 0x00CD
+			setWindowText(d.edit, "")
+			sendMessage.Call(d.edit, emEmptyUndoBuffer, 0, 0)
+			d.edit = 0
+		}
 		d.hwnd = 0
 		if passwordDlg == d {
 			passwordDlg = nil
