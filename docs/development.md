@@ -111,16 +111,22 @@ from the tag-triggered release workflow. See the
 [code signing policy](../CODE_SIGNING.md) for roles and scope.
 
 1. Link the [GitHub connector](https://docs.signpath.io/trusted-build-systems/github)
-   to `masahide/OmniSSHAgent` in the SignPath project `omnisshagent`.
+   to `masahide/OmniSSHAgent` in the SignPath project `OmniSSHAgent`.
    Use the [artifact configuration](../.signpath/artifact-configuration.xml)
-   with the slug `windows`. Limit the CI submitter to the `test-signing`
-   policy with the self-signed test certificate. Require manual approval.
-2. Restrict the GitHub environment `signpath-test` to the integration
-   branch and, after review, `main`. Store the CI user's token as the
-   environment secret `SIGNPATH_API_TOKEN`. Set the environment variables
+   with the slug `windows`. Limit the `GitHub Actions test` CI user to
+   submitting requests under the `test-signing` policy with the self-signed
+   test certificate. Require manual approval and verify the repository
+   and build definition `.github/workflows/signpath-test.yml`.
+2. Restrict both the SignPath origin policy and the GitHub environment
+   `signpath-test` to `codex/signpath-test-signing`. When the workflow
+   is reviewed and merged, switch both restrictions to `main`.
+   Store the CI user's token as the environment secret
+   `SIGNPATH_API_TOKEN`. Set the environment variables
    `SIGNPATH_ORGANIZATION_ID` and `SIGNPATH_TEST_CERT_SHA256`. The latter
    must be the 64 hex digits of the SHA-256 hash of the DER certificate
    obtained independently from SignPath.
+   To rotate the token, regenerate it for `GitHub Actions test` and update
+   the same environment secret. Keep production credentials separate.
 3. For initial setup only, the owner can push a commit whose subject starts
    with `Run SignPath test` to `codex/signpath-test-signing`. Once the
    workflow is on the default branch, run it manually from Actions.
