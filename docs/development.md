@@ -138,6 +138,16 @@ from the tag-triggered release workflow. See the
    with `osslsigncode`, pins the test signer, and compares each signed file
    to the original build. The signed test files stay off GitHub Releases.
 
+If the v3 connector reports `Failed to retrieve GitHub App token`, check
+SignPath's request history before retrying. The workflow's read-only
+`GITHUB_TOKEN` and the SignPath GitHub App installation token are separate.
+The [GitHub App](https://github.com/apps/signpath) requests write access to
+repository administration. Review that grant with the repository owner.
+Keep origin verification and manual approval enabled. The
+[one-time v2 test](https://github.com/masahide/OmniSSHAgent/actions/runs/50985517015)
+verified both executables with the older connector. The [v3 run](https://github.com/masahide/OmniSSHAgent/actions/runs/50982331382)
+stopped before submission. The workflow has no automatic fallback.
+
 ### Production signing (pending)
 
 Keep manual approval mandatory. Verify the origin, the expected signer,

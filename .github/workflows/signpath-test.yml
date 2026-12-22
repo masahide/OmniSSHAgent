@@ -68,8 +68,6 @@ jobs:
           retention-days: 1
 
   test-sign:
-    # One compatibility test on push. Never submit from a rerun or dispatch.
-    if: github.event_name == 'push' && github.run_attempt == 1 && github.ref == 'refs/heads/codex/signpath-test-signing'
     needs: build
     runs-on: ubuntu-24.04
     environment: signpath-test
@@ -90,7 +88,7 @@ jobs:
           sudo apt-get install --no-install-recommends -y osslsigncode
       - name: Submit to the test policy and wait for approval
         id: signing
-        uses: signpath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2, one compatibility test
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
