@@ -1,0 +1,120 @@
+name: SignPath test signing
+
+on:
+  # Allow the initial integration test on this one branch before merging.
+  push:
+    branches: [codex/signpath-test-signing]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: signpath-test
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: >-
+      github.repository == 'masahide/OmniSSHAgent' &&
+      github.actor == github.repository_owner &&
+      ((github.ref == 'refs/heads/codex/signpath-test-signing' &&
+        (github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'Run SignPath test'))) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: windows-latest
+    timeout-minutes: 25
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Assign a test version inside the runner only
+        id: version
+        shell: pwsh
+        run: |
+          $version = "0.0.0-signpath.$env:GITHUB_RUN_ID.$env:GITHUB_RUN_ATTEMPT"
+          git tag --no-sign "v$version" $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot set the local build version' }
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+          # The module cache can contain a different version of this SHA.
+          cache: false
+      - name: Check Go version, formatting, vet and tests
+        shell: pwsh
+        run: ./scripts/check-go.ps1
+      - name: Test installer
+        shell: pwsh
+        run: ./scripts/test-installer.ps1
+      - name: Build and verify both Windows executables
+        shell: pwsh
+        env:
+          TEST_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          ./scripts/build-release.ps1 -Version "v$env:TEST_VERSION" -Commit $env:GITHUB_SHA `
+            -OutputDirectory (Join-Path $env:RUNNER_TEMP 'test-input')
+      - name: Upload only the two EXEs at the ZIP root
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload
+        with:
+          name: unsigned-test-${{ steps.version.outputs.version }}
+          path: |
+            ${{ runner.temp }}/test-input/OmniSSHAgent-windows-amd64.exe
+            ${{ runner.temp }}/test-input/OmniSSHAgent-windows-arm64.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  test-sign:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: signpath-test
+    timeout-minutes: 65
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check SignPath settings and install the verifier
+        shell: bash
+        env:
+          CERT_SHA256: ${{ vars.SIGNPATH_TEST_CERT_SHA256 }}
+          ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+        run: |
+          [[ -n "$ORGANIZATION_ID" ]] || { echo "Missing SignPath organization ID"; exit 1; }
+          [[ "$CERT_SHA256" =~ ^[[:xdigit:]]{64}$ ]] || { echo "Missing test certificate SHA-256 pin"; exit 1; }
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y osslsigncode
+      - name: Submit to the test policy and wait for approval
+        id: signing
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: omnisshagent
+          signing-policy-slug: test-signing
+          artifact-configuration-slug: windows
+          github-artifact-id: ${{ needs.build.outputs.artifact_id }}
+          parameters: |
+            version: ${{ toJSON(needs.build.outputs.version) }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3300
+          output-artifact-directory: ${{ runner.temp }}/signed
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: ${{ runner.temp }}/unsigned
+          merge-multiple: true
+      - name: Verify both Authenticode signatures against the test certificate
+        env:
+          CERT_SHA256: ${{ vars.SIGNPATH_TEST_CERT_SHA256 }}
+          REQUEST_ID: ${{ steps.signing.outputs.signing-request-id }}
+        shell: bash
+        run: |
+          python3 scripts/verify-test-signing.py "$RUNNER_TEMP/unsigned" "$RUNNER_TEMP/signed"
+          echo "Verified Windows x64 and ARM64 test signatures for SignPath request $REQUEST_ID." >> "$GITHUB_STEP_SUMMARY"

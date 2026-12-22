@@ -139,8 +139,8 @@ and an auto-deny timeout. Unsupported key constraint extensions are rejected.
 ## Install
 
 The [Windows downloads](https://github.com/masahide/OmniSSHAgent/releases/latest)
-are currently **unsigned**. We are preparing an application to the
-[SignPath Foundation](https://signpath.org/). See our
+are currently **unsigned**. The [SignPath Foundation](https://signpath.org/)
+has accepted the project for test signing. See our
 [Code signing policy](CODE_SIGNING.md) for release checks and privacy information.
 
 Open Windows PowerShell or PowerShell 7. Do not use Command Prompt or Git Bash

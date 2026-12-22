@@ -104,20 +104,35 @@ and file version strings are `1.2.3-rc.1`, and both numeric versions are
 `1.2.3.0`. Each numeric component must fit in 16 bits. Prereleases also
 set the Windows prerelease flag. The CLI retains the leading `v`.
 
-### Code signing preparation
+### Test signing with SignPath
 
-[Code signing policy](../CODE_SIGNING.md) describes the proposed approval
-process. Signing is not enabled. The [artifact configuration](../.signpath/artifact-configuration.xml)
-is a template for SignPath. Committing it does not connect GitHub or grant
-anyone access to sign a release.
+The [test workflow](../.github/workflows/signpath-test.yml) is separate
+from the tag-triggered release workflow. See the
+[code signing policy](../CODE_SIGNING.md) for roles and scope.
 
-After approval, configure the [GitHub connector](https://docs.signpath.io/trusted-build-systems/github)
-for this repository and use GitHub-hosted builds. Upload only the two
-versioned EXEs at the root of a single workflow artifact. Set the required
-`version` parameter from the release tag without its leading `v`.
-The [metadata restrictions](https://docs.signpath.io/artifact-configuration/reference#file-metadata-restrictions)
-apply to both files. Test the configuration with a non-production signing
-policy before enabling release signing.
+1. Link the [GitHub connector](https://docs.signpath.io/trusted-build-systems/github)
+   to `masahide/OmniSSHAgent` in the SignPath project `omnisshagent`.
+   Use the [artifact configuration](../.signpath/artifact-configuration.xml)
+   with the slug `windows`. Limit the CI submitter to the `test-signing`
+   policy with the self-signed test certificate. Require manual approval.
+2. Restrict the GitHub environment `signpath-test` to the integration
+   branch and, after review, `main`. Store the CI user's token as the
+   environment secret `SIGNPATH_API_TOKEN`. Set the environment variables
+   `SIGNPATH_ORGANIZATION_ID` and `SIGNPATH_TEST_CERT_SHA256`. The latter
+   must be the 64 hex digits of the SHA-256 hash of the DER certificate
+   obtained independently from SignPath.
+3. For initial setup only, the owner can push a commit whose subject starts
+   with `Run SignPath test` to `codex/signpath-test-signing`. Once the
+   workflow is on the default branch, run it manually from Actions.
+   The local test tag exists only in the runner. The unsigned ZIP contains
+   the two checked EXEs at its root. Its version parameter omits the `v`.
+4. In SignPath, verify the repository, workflow, source ref, commit,
+   test policy, version and two file names before approving. The job waits
+   up to 55 minutes. A successful run checks both Authenticode signatures
+   with `osslsigncode`, pins the test signer, and compares each signed file
+   to the original build. The signed test files stay off GitHub Releases.
+
+### Production signing (pending)
 
 Keep manual approval mandatory. Verify the origin, the expected signer,
 the signatures and the version of each returned EXE. Generate new checksums

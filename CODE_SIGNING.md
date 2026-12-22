@@ -1,41 +1,44 @@
 # Code signing policy
 
-**OmniSSHAgent releases are currently unsigned.** We are preparing an application
-to the [SignPath Foundation](https://signpath.org/). No certificate has been
-granted to this project. The SHA-256 files on the
+**OmniSSHAgent releases are currently unsigned.** The
+[SignPath Foundation](https://signpath.org/) has accepted the project into
+its program. We are testing the integration with a self-signed certificate.
+Production signing is still pending. The SHA-256 files on the
 [release page](https://github.com/masahide/OmniSSHAgent/releases) let you check
 that your download matches the published file. A checksum alone does not
 authenticate the publisher.
-
-If approved, the following credit will apply only to releases explicitly
-identified as signed through the program.
 
 > Free code signing provided by [SignPath.io](https://signpath.io/),
 > certificate by [SignPath Foundation](https://signpath.org/).
 
 ## Responsibilities
 
-The following roles are proposed for the signing program. Signing approval
-will be required for every release submitted to SignPath.
+The maintainer reviews signing requests in SignPath. CI can submit test
+builds but cannot approve requests or issue production signatures.
 
 | Role | Maintainer | Responsibility |
 | --- | --- | --- |
 | Committer | [@masahide](https://github.com/masahide) | Maintains the source and release workflow. |
 | Reviewer | [@masahide](https://github.com/masahide) | Reviews changes from contributors before merging, including build scripts and dependencies. |
-| Signing approver | [@masahide](https://github.com/masahide) | Checks the release tag, commit, build and files, then manually approves each signing request. |
+| Signing approver | [@masahide](https://github.com/masahide) | Checks the source ref, commit, build and files, then manually approves each signing request. |
 
 All team members must use multi-factor authentication on GitHub and SignPath.
 Contributing a change does not grant permission to request or approve signatures.
 
 ## Scope and release checks
 
-Only Windows x64 and ARM64 executables built from this project's source by
-the [release workflow](.github/workflows/release.yml) on GitHub-hosted runners
-are eligible. We do not sign local builds, third-party binaries or files
-submitted by users.
+Only Windows x64 and ARM64 executables built from this project's source on
+GitHub-hosted runners are eligible. We do not submit local builds,
+third-party binaries or files supplied by users.
 
-Before approving a request, the approver must check that the build comes from
-the reviewed release commit, all checks passed, and both executables identify
+The [test workflow](.github/workflows/signpath-test.yml) is limited to
+the self-signed test policy. It verifies the certificate fingerprint,
+signatures and build contents. It cannot publish a release. The test
+certificate should never be installed as a trusted root on users' PCs.
+
+Before approving a [release](.github/workflows/release.yml), the approver
+must check that the build comes from the reviewed release commit, all
+checks passed, and both executables identify
 the product as `OmniSSHAgent` with the version from the release tag. Once
 signing is enabled, the workflow must verify the signatures and generate
 checksums from the final signed files before publication. A failed signing
