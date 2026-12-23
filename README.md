@@ -342,7 +342,8 @@ successfully.
 
 ### Degraded
 
-The configuration is valid, but one compatibility interface could not start.
+The configuration is valid, but one compatibility interface could not start
+or stopped unexpectedly. The log names the interface that stopped.
 For example, another Pageant implementation may already own the Pageant window
 class, or another agent may own the standard OpenSSH Named Pipe in embedded
 mode, while unrelated interfaces remain usable.
