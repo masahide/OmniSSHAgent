@@ -4,9 +4,12 @@ The default file is `%APPDATA%\OmniSSHAgent\config.toml`. Unknown fields are
 rejected. Restart OmniSSHAgent to pick up direct file edits, changes to
 interfaces, the backend type, external pipe settings or log level.
 
-When the embedded agent is running, **Apply** and **OK** in **Settings** take
-effect immediately for `always_confirm`, `confirm_timeout` and
-`default_lifetime`. Loaded keys keep their expiration times and per-key
+When the embedded agent is running, **Apply** and **OK** immediately apply
+edits you make in **Settings** to `always_confirm`, `confirm_timeout` and
+`default_lifetime`. If you edit the timeout directly in the file and then
+change the log level in **Settings**, the running timeout stays the same.
+**Manage keys** keeps **Add** and **Remove** disabled while the saved and
+running policies differ. Loaded keys keep their expiration times and per-key
 confirmation requirements. The default lifetime applies only to new keys.
 An open confirmation keeps its deadline. A queued request uses the shorter
 of the time remaining on its original deadline and the new timeout when its

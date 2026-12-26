@@ -93,26 +93,68 @@ type settingsDialog struct {
 	auditLog           uintptr
 	backendNote        uintptr
 	autoStart          uintptr
-	loadedAutoStart    bool
+	loaded             settingsValues
 	logLevel           uintptr
 }
 
+// Policy edits are relative to what the dialog showed. The saved file and
+// the running backend can each have different values for an untouched field.
+type policyEdits struct {
+	alwaysConfirm, confirmTimeout, defaultLifetime bool
+}
+
+// mergeSettings projects all controls for a preview, including pending edits.
 func mergeSettings(cfg config.Config, v settingsValues) config.Config {
-	cfg.Interfaces.Pageant.Enabled = v.PageantEnabled
-	cfg.Interfaces.Cygwin.Enabled = v.CygwinEnabled
-	cfg.Interfaces.Cygwin.SocketPath = strings.TrimSpace(v.SocketPath)
-	cfg.Backend.Type = strings.TrimSpace(v.BackendType)
-	if cfg.Backend.Type == config.BackendEmbedded {
-		cfg.Backend.AlwaysConfirm = v.AlwaysConfirm
-		cfg.Backend.ConfirmTimeout = strings.TrimSpace(v.ConfirmTimeout)
-		cfg.Backend.DefaultLifetime = strings.TrimSpace(v.DefaultLifetime)
-		cfg.Backend.AuditLog = v.AuditLog
-	} else {
-		cfg.Backend.Pipe = strings.TrimSpace(v.Pipe)
-		cfg.Backend.ConnectTimeout = strings.TrimSpace(v.ConnectTimeout)
+	merged, _ := v.mergeInto(cfg, nil)
+	return merged
+}
+
+// When saving, overlay only edits made since load onto the latest file. This
+// also preserves a direct edit made while the dialog was open.
+func (v settingsValues) mergeInto(cfg config.Config, loaded *settingsValues) (config.Config, policyEdits) {
+	if loaded == nil || v.PageantEnabled != loaded.PageantEnabled {
+		cfg.Interfaces.Pageant.Enabled = v.PageantEnabled
 	}
-	cfg.Logging.Level = strings.ToLower(strings.TrimSpace(v.LogLevel))
-	return cfg
+	if loaded == nil || v.CygwinEnabled != loaded.CygwinEnabled {
+		cfg.Interfaces.Cygwin.Enabled = v.CygwinEnabled
+	}
+	if loaded == nil || v.SocketPath != loaded.SocketPath {
+		cfg.Interfaces.Cygwin.SocketPath = strings.TrimSpace(v.SocketPath)
+	}
+	if loaded == nil || v.LogLevel != loaded.LogLevel {
+		cfg.Logging.Level = strings.ToLower(strings.TrimSpace(v.LogLevel))
+	}
+	if loaded == nil || v.BackendType != loaded.BackendType {
+		cfg.Backend.Type = strings.TrimSpace(v.BackendType)
+	}
+	var edits policyEdits
+	if cfg.Backend.Type == config.BackendEmbedded && v.BackendType == config.BackendEmbedded {
+		edits = policyEdits{
+			alwaysConfirm:   loaded == nil || v.AlwaysConfirm != loaded.AlwaysConfirm,
+			confirmTimeout:  loaded == nil || strings.TrimSpace(v.ConfirmTimeout) != strings.TrimSpace(loaded.ConfirmTimeout),
+			defaultLifetime: loaded == nil || strings.TrimSpace(v.DefaultLifetime) != strings.TrimSpace(loaded.DefaultLifetime),
+		}
+		if edits.alwaysConfirm {
+			cfg.Backend.AlwaysConfirm = v.AlwaysConfirm
+		}
+		if edits.confirmTimeout {
+			cfg.Backend.ConfirmTimeout = strings.TrimSpace(v.ConfirmTimeout)
+		}
+		if edits.defaultLifetime {
+			cfg.Backend.DefaultLifetime = strings.TrimSpace(v.DefaultLifetime)
+		}
+		if loaded == nil || v.AuditLog != loaded.AuditLog {
+			cfg.Backend.AuditLog = v.AuditLog
+		}
+	} else if cfg.Backend.Type == config.BackendWindowsOpenSSH && v.BackendType == config.BackendWindowsOpenSSH {
+		if loaded == nil || v.Pipe != loaded.Pipe {
+			cfg.Backend.Pipe = strings.TrimSpace(v.Pipe)
+		}
+		if loaded == nil || v.ConnectTimeout != loaded.ConnectTimeout {
+			cfg.Backend.ConnectTimeout = strings.TrimSpace(v.ConnectTimeout)
+		}
+	}
+	return cfg, edits
 }
 
 func (t *Tray) openSettings() {
@@ -343,11 +385,11 @@ func (d *settingsDialog) load() error {
 	comboSelect(d.logLevel, selected)
 	enabled, err := autoStartEnabled()
 	if err != nil {
-		return err
+		enabled = d.loaded.AutoStart
 	}
-	d.loadedAutoStart = enabled
 	setChecked(d.autoStart, enabled)
-	return nil
+	d.loaded = d.values()
+	return err
 }
 
 func (d *settingsDialog) values() settingsValues {
@@ -414,18 +456,19 @@ func (d *settingsDialog) applyChanges() error {
 	if err != nil {
 		return err
 	}
-	cfg = mergeSettings(cfg, v)
+	cfg, edits := v.mergeInto(cfg, &d.loaded)
 	rt, err := config.Validate(cfg, path, "", os.Getenv("USERPROFILE"))
 	if err != nil {
 		return err
 	}
-	if err := d.saveSettings(cfg, v.AutoStart); err != nil {
-		// Reflect what actually persisted, including a failed rollback.
-		return errors.Join(err, d.load(), d.tray.applyMenuChecks())
+	if v != d.loaded {
+		err = d.saveSettings(cfg, v.AutoStart)
+		if err == nil {
+			d.tray.applyPolicyUpdate(rt, edits)
+		}
 	}
-	d.tray.applyPolicyUpdate(rt)
-	_ = d.tray.applyMenuChecks()
-	return nil
+	// Refresh the controls and their baseline even if rollback failed.
+	return errors.Join(err, d.load(), d.tray.applyMenuChecks())
 }
 
 func (d *settingsDialog) saveSettings(cfg config.Config, autoStart bool) error {
@@ -436,13 +479,8 @@ func (d *settingsDialog) saveSettings(cfg config.Config, autoStart bool) error {
 	path := d.tray.configPath
 	// An unrelated edit must leave the registration alone, even if it
 	// changed outside the dialog while Settings was open.
-	if autoStart == d.loadedAutoStart || autoStart == current {
-		if err := config.Save(path, cfg); err != nil {
-			return err
-		}
-		d.loadedAutoStart = current
-		setChecked(d.autoStart, current)
-		return nil
+	if autoStart == d.loaded.AutoStart || autoStart == current {
+		return config.Save(path, cfg)
 	}
 
 	rollback, err := config.SaveWithRollback(path, cfg)
@@ -457,7 +495,6 @@ func (d *settingsDialog) saveSettings(cfg config.Config, autoStart bool) error {
 		}
 		return fmt.Errorf("Start with Windows could not be changed (%w). The previous configuration was restored.", err)
 	}
-	d.loadedAutoStart = autoStart
 	return nil
 }
 
