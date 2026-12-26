@@ -391,8 +391,9 @@ OmniSSHAgent does not provide a persistent key store.
 - SSH agent request and signing payloads are not written to logs
 - The optional audit log excludes signatures, SSH usernames, raw namespaces,
   key comments, executable paths and command lines
-- The embedded OpenSSH Named Pipe and optional `audit.jsonl` grant access only
-  to `SYSTEM` and the current Windows user
+- The embedded OpenSSH Named Pipe, optional `audit.jsonl`, Cygwin socket
+  descriptor and its `.owner` marker grant access only to `SYSTEM` and the
+  current Windows user
 - The Cygwin-compatible TCP listener binds only to `127.0.0.1`
 - Cygwin connections require the socket descriptor nonce handshake
 - On exit, OmniSSHAgent leaves the descriptor and its `.owner` file in place

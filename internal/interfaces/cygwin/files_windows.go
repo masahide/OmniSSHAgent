@@ -11,6 +11,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -36,6 +38,10 @@ type socketPair struct {
 }
 
 func (c *Component) writeFiles(port int, nonce []byte) (*socketPair, error) {
+	security, err := newSocketSecurity()
+	if err != nil {
+		return nil, err
+	}
 	socket := []byte(fmt.Sprintf("!<socket >%d s %s", port, nonceText(nonce)))
 	marker, err := json.Marshal(ownerMarker{1, application, os.Getpid(), hex.EncodeToString(nonce)})
 	if err != nil {
@@ -43,11 +49,11 @@ func (c *Component) writeFiles(port int, nonce []byte) (*socketPair, error) {
 	}
 	// Publish the ready-to-use descriptor last. Neither move may replace
 	// something that appeared after prepareExisting.
-	owner, err := installFile(c.path+".owner", marker, 0)
+	owner, err := security.installFile(c.path+".owner", marker, windows.FILE_ATTRIBUTE_NORMAL)
 	if err != nil {
 		return nil, fmt.Errorf("write owner marker: %w", err)
 	}
-	desc, err := installFile(c.path, socket, windows.FILE_ATTRIBUTE_SYSTEM|windows.FILE_ATTRIBUTE_READONLY)
+	desc, err := security.installFile(c.path, socket, windows.FILE_ATTRIBUTE_SYSTEM|windows.FILE_ATTRIBUTE_READONLY)
 	if err != nil {
 		if f, openErr := openForCleanup(c.path + ".owner"); openErr == nil {
 			defer f.Close()
@@ -60,17 +66,16 @@ func (c *Component) writeFiles(port int, nonce []byte) (*socketPair, error) {
 	return &socketPair{socket: desc, owner: owner}, nil
 }
 
-func installFile(path string, data []byte, attributes uint32) (installedFile, error) {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+func (s socketSecurity) installFile(path string, data []byte, attributes uint32) (_ installedFile, err error) {
+	tmp, err := s.createTemp(path, attributes)
 	if err != nil {
 		return installedFile{}, err
 	}
-	name := tmp.Name()
 	defer func() {
-		if name != "" {
-			_ = tmp.Close()
-			_ = os.Remove(name)
+		if err != nil {
+			err = errors.Join(err, deleteFile(tmp))
 		}
+		err = errors.Join(err, tmp.Close())
 	}()
 	if _, err := tmp.Write(data); err != nil {
 		return installedFile{}, err
@@ -79,30 +84,45 @@ func installFile(path string, data []byte, attributes uint32) (installedFile, er
 	if err != nil {
 		return installedFile{}, err
 	}
-	if err := tmp.Close(); err != nil {
+	if err := publishFile(tmp, path); err != nil {
 		return installedFile{}, err
 	}
-	src, err := windows.UTF16PtrFromString(name)
-	if err != nil {
+	if err := s.verify(windows.Handle(tmp.Fd())); err != nil {
 		return installedFile{}, err
 	}
-	dst, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return installedFile{}, err
-	}
-	if attributes != 0 {
-		if err := windows.SetFileAttributes(src, attributes); err != nil {
-			return installedFile{}, err
-		}
-	}
-	if err := windows.MoveFile(src, dst); err != nil {
-		return installedFile{}, err
-	}
-	name = ""
 	return installedFile{info: info, data: data}, nil
 }
 
+// Rename the checked file itself, without replacing an existing destination.
+func publishFile(f *os.File, path string) error {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	name, err := windows.UTF16FromString(abs)
+	if err != nil {
+		return err
+	}
+	type renameInfo struct {
+		flags  uint32
+		root   windows.Handle
+		length uint32
+		name   [1]uint16
+	}
+	offset := int(unsafe.Offsetof(renameInfo{}.name))
+	buf := make([]byte, offset+2*len(name))
+	info := (*renameInfo)(unsafe.Pointer(&buf[0]))
+	info.length = uint32(2 * (len(name) - 1))
+	copy(unsafe.Slice(&info.name[0], len(name)), name)
+	return windows.SetFileInformationByHandle(windows.Handle(f.Fd()), windows.FileRenameInfo, &buf[0], uint32(len(buf)))
+}
+
 func (c *Component) prepareExisting() error {
+	// Alternate data streams share their host's security descriptor and
+	// cannot be protected or cleaned up as independent socket files.
+	if strings.Contains(c.path[len(filepath.VolumeName(c.path)):], ":") {
+		return errors.New("Cygwin socket must not be an alternate data stream")
+	}
 	_, socketErr := os.Lstat(c.path)
 	_, ownerErr := os.Lstat(c.path + ".owner")
 	if errors.Is(socketErr, os.ErrNotExist) && errors.Is(ownerErr, os.ErrNotExist) {
@@ -126,15 +146,22 @@ func openForCleanup(path string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkSocketFile(h); err != nil {
+		windows.CloseHandle(h)
+		return nil, err
+	}
+	return os.NewFile(uintptr(h), path), nil
+}
+
+func checkSocketFile(h windows.Handle) error {
 	var info windows.ByHandleFileInformation
 	kind, err := windows.GetFileType(h)
 	if err != nil || kind != windows.FILE_TYPE_DISK || windows.GetFileInformationByHandle(h, &info) != nil ||
 		info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
 		info.NumberOfLinks != 1 || info.FileSizeHigh != 0 || info.FileSizeLow > 4096 {
-		windows.CloseHandle(h)
-		return nil, errors.New("unrecognized socket or owner file")
+		return errors.New("unrecognized socket or owner file")
 	}
-	return os.NewFile(uintptr(h), path), nil
+	return nil
 }
 
 func (original installedFile) matches(f *os.File) bool {
