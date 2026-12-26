@@ -143,12 +143,28 @@ only to the current user and `SYSTEM`. If the file cannot be protected or
 rotated, the agent skips the entry and logs a warning at most once a minute.
 An audit failure does not change the signing decision.
 
+If a viewer blocks renaming any generation, rotation pauses without shifting
+the files. Close the viewer to let the next event retry. Skipped entries are
+not replayed. After an interrupted write, the next event starts on a new line.
+An incomplete earlier line may still need to be skipped by the reader.
+
+When restoring logs, quit OmniSSHAgent first. Restore the files with their
+original permissions if possible. For a contents-only restore, keep the files
+in a directory accessible only to you and `SYSTEM`. Use regular files named
+`audit.jsonl`, `audit.jsonl.1`, `audit.jsonl.2` and `audit.jsonl.3`. The agent
+applies and checks the protected permissions on the active log when it opens
+and on each backup before rotation. If a warning persists, close viewers,
+check write permissions and replace any links with standalone files before
+retrying. If an interrupted rotation left `audit.jsonl.rotating`, preserve it
+separately before restarting.
+
 Each entry includes the UTC time, outcome, SHA-256 key fingerprint and
 whether confirmation was required. When available it also includes the key
 algorithm, confirmation duration, interface, process name and PID, and up to
 four parent process names and PIDs. The inferred action is `ssh-auth`,
 `sshsig` or `unknown`. SSH authentication can be marked host-bound. SSHSIG
-namespaces are reduced to `git`, `file` or `other`.
+namespaces match `git` and `file` exactly. Every other nonempty namespace is
+recorded as `other`.
 
 Windows supplies the OpenSSH pipe client PID. A Pageant window PID is
 unverified, and the Cygwin interface supplies no caller PID. A parent is
