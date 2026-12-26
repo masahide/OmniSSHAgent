@@ -23,10 +23,19 @@ Settings keeps your input and stops before saving. Review those options
 before closing the dialog. Cancel and reopen Settings to load the new backend.
 
 If the file changes during a save, Settings retries the merge once before
-replacement. If the change is detected only after replacement, the message
-gives the path to the displaced file in a `.config-recovery-*` folder. Compare
-it with `config.toml` before retrying. The same protection applies when a
-failed **Start with Windows** change requires restoring the previous file.
+replacement. If Windows has already replaced `config.toml` when a conflict
+is detected, Settings gives the path to the displaced file in a
+`.config-recovery-*` folder. The running signing policy and **Start with
+Windows** registration are unchanged. The same file protection applies
+when a failed registration change requires restoring the previous file.
+
+After a late conflict, **Always confirm** can show the saved value while
+the agent still uses the previous value. Settings displays the difference
+even if you close and reopen the dialog. An unchanged **Apply** or **OK**
+reports the pending policy again. Changing only **Start with Windows**
+leaves that policy pending. Compare both files and keep the desired version
+at `config.toml`. Restart OmniSSHAgent to load that version. Restarting
+clears the embedded keyring.
 
 If you see a **Settings saved** warning, the changes have already been
 committed. Settings and the tray use the same last confirmed registration

@@ -38,6 +38,19 @@ func LoadSnapshot(path string) (Snapshot, error) {
 // replaced. Conflicts discovered after replacement require manual recovery.
 var ErrConfigChanged = errors.New("configuration changed before saving. The newer file was left in place. Review it and try again")
 
+// InstalledError means Windows installed the staged bytes, but we could
+// not safely discard the displaced file. Retrying the write is unsafe.
+type InstalledError struct {
+	RecoveryPath string
+	Err          error
+}
+
+func (e *InstalledError) Error() string {
+	return fmt.Sprintf("config.toml was replaced, but %v. The displaced configuration was kept at %s", e.Err, e.RecoveryPath)
+}
+
+func (e *InstalledError) Unwrap() error { return e.Err }
+
 type replaceFunc func(path, staged, backup string) error
 
 // SaveWithRollback guards both the initial replacement and any later restore.
@@ -97,7 +110,7 @@ func replaceChecked(path, staged string, expected []byte, replace replaceFunc, c
 		return fmt.Errorf("replacement failed (%w). Check the recovery file at %s", err, backup)
 	}
 	if err := discardUnchangedBackup(backup, expected); err != nil {
-		return fmt.Errorf("config.toml was replaced, but %w. The displaced configuration was kept at %s", err, backup)
+		return &InstalledError{RecoveryPath: backup, Err: err}
 	}
 	return nil
 }

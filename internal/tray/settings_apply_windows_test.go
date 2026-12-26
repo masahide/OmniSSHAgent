@@ -135,6 +135,10 @@ func TestSettingsApplyFailure(t *testing.T) {
 			if err == nil || b.updates != 0 || d.tray.running.AlwaysConfirm {
 				t.Fatalf("err=%v live updates=%d", err, b.updates)
 			}
+			var installed *config.InstalledError
+			if errors.As(err, &installed) || d.tray.policyRecovery != "" {
+				t.Fatalf("ordinary failure was reported as a late conflict: %v", err)
+			}
 			if failure == "registry" || failure == "rollback" {
 				if writes != 1 || !errors.Is(err, registryErr) {
 					t.Fatalf("registry writes=%d err=%v", writes, err)

@@ -92,6 +92,7 @@ type settingsDialog struct {
 	defaultLifetime    uintptr
 	auditLog           uintptr
 	backendNote        uintptr
+	policyNotice       string
 	autoStart          uintptr
 	loaded             settingsValues
 	logLevel           uintptr
@@ -389,6 +390,7 @@ func (d *settingsDialog) refresh(cfg config.Config, enabled bool) error {
 }
 
 func (d *settingsDialog) displaySettings(cfg config.Config, enabled bool) {
+	d.policyNotice = d.tray.policyNotice(cfg)
 	d.tray.setMenuCheck(menuPageant, cfg.Interfaces.Pageant.Enabled)
 	d.tray.setMenuCheck(menuCygwin, cfg.Interfaces.Cygwin.Enabled)
 	d.tray.setMenuCheck(menuAutoStart, enabled)
@@ -431,6 +433,35 @@ func (d *settingsDialog) displaySettings(cfg config.Config, enabled bool) {
 	comboSelect(d.logLevel, selected)
 	setChecked(d.autoStart, enabled)
 	d.loaded = d.values()
+}
+
+// A late save conflict can leave the installed signing policy inactive.
+// Compare the actual saved and running targets again on every refresh.
+// Changing unrelated controls must never activate a file-only edit.
+func (t *Tray) policyNotice(cfg config.Config) string {
+	if t.policyRecovery == "" {
+		return ""
+	}
+	t.mu.Lock()
+	running := t.running
+	t.mu.Unlock()
+	saved, err := config.Validate(cfg, t.configPath, "", os.Getenv("USERPROFILE"))
+	switch {
+	case err != nil:
+		return "The saved signing policy could not be verified."
+	case sameKeyTarget(running, saved):
+		t.policyRecovery = ""
+		return ""
+	case running.BackendType != saved.BackendType:
+		return "The saved backend differs from the running backend."
+	case running.AlwaysConfirm != saved.AlwaysConfirm:
+		if saved.AlwaysConfirm {
+			return "Always confirm is on in config.toml and off in the running agent."
+		}
+		return "Always confirm is off in config.toml and on in the running agent."
+	default:
+		return "Saved signing settings differ from the running agent's settings."
+	}
 }
 
 func (d *settingsDialog) values() settingsValues {
@@ -479,6 +510,9 @@ func (d *settingsDialog) updateBackendControls() {
 	if embedded {
 		note = embeddedBackendNote
 	}
+	if d.policyNotice != "" {
+		note = d.policyNotice + "\r\nReview both files. Restarting clears loaded keys."
+	}
 	setWindowText(d.backendNote, note)
 }
 
@@ -514,23 +548,48 @@ func (v settingsValues) refreshWarning(cause error, registrationChanged bool, ap
 
 func (d *settingsDialog) apply() bool {
 	if err := d.applyChanges(); err != nil {
-		var warning *settingsRefreshWarning
-		if errors.As(err, &warning) {
-			showMessage(d.hwnd, "Settings saved", warning, mbIconWarning)
+		var pending *pendingPolicyWarning
+		if errors.As(err, &pending) {
+			showSettingsMessage(d.hwnd, "Saved settings differ from the running agent", pending, mbIconWarning)
 			return true
 		}
-		showError(d.hwnd, "Settings", err)
+		var warning *settingsRefreshWarning
+		if errors.As(err, &warning) {
+			showSettingsMessage(d.hwnd, "Settings saved", warning, mbIconWarning)
+			return true
+		}
+		showSettingsMessage(d.hwnd, "Settings", err, mbIconError)
 		return false
 	}
 	return true
 }
+
+type pendingPolicyWarning struct{ message string }
+
+func (w *pendingPolicyWarning) Error() string { return w.message }
 
 func (d *settingsDialog) applyChanges() error {
 	err := d.applyOnce()
 	// The file changed before installation. Merge and validate once more
 	// against the latest file. Never repeat a completed replacement.
 	if errors.Is(err, config.ErrConfigChanged) {
-		return d.applyOnce()
+		err = d.applyOnce()
+	}
+	if d.policyNotice != "" {
+		var refreshed *settingsRefreshWarning
+		if errors.As(err, &refreshed) {
+			refreshed.message += "\n\n" + d.policyNotice + " Review the recovery copy at " + d.tray.policyRecovery
+		}
+		if err != nil {
+			return err
+		}
+		registration := "off"
+		if d.loaded.AutoStart {
+			registration = "on"
+		}
+		return &pendingPolicyWarning{fmt.Sprintf("%s Start with Windows is %s.\n\n"+
+			"Compare config.toml with the recovery copy below. To use the reviewed file, restart OmniSSHAgent. "+
+			"Restarting clears loaded keys.\n\n%s", d.policyNotice, registration, d.tray.policyRecovery)}
 	}
 	return err
 }
@@ -564,6 +623,17 @@ func (d *settingsDialog) applyOnce() error {
 		rollback, err = snapshot.SaveWithRollback(cfg)
 		if errors.Is(err, config.ErrConfigChanged) {
 			return err
+		}
+		var installed *config.InstalledError
+		if errors.As(err, &installed) {
+			if edits != (policyEdits{}) {
+				d.tray.policyRecovery = installed.RecoveryPath
+			}
+			// The staged file is the last confirmed version, even if a
+			// second read fails. Registration and live dispatch never ran.
+			refreshErr := d.refresh(cfg, current)
+			return errors.Join(fmt.Errorf("%w\n\nThe running agent's signing policy is unchanged. Start with Windows was not changed. "+
+				"Compare config.toml with the recovery copy before continuing.", err), refreshErr)
 		}
 		if err != nil {
 			return errors.Join(err, d.refresh(snapshot.Config, current))

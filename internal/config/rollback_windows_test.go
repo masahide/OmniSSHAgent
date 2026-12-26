@@ -56,8 +56,12 @@ func TestInitialSavePreservesEditorChanges(t *testing.T) {
 			if rollback != nil || err == nil || !strings.Contains(err.Error(), "configuration changed") {
 				t.Fatalf("expected a conflict, got %v", err)
 			}
+			var installed *InstalledError
+			if errors.As(err, &installed) != late {
+				t.Fatalf("incorrect installation status: %v", err)
+			}
 			if late {
-				if errors.Is(err, ErrConfigChanged) || recovery == "" || !strings.Contains(err.Error(), recovery) {
+				if errors.Is(err, ErrConfigChanged) || recovery == "" || installed.RecoveryPath != recovery || !strings.Contains(err.Error(), recovery) {
 					t.Fatalf("late conflict needs a recovery path, got %v", err)
 				}
 				if got, err := Load(path); err != nil || got != proposal {

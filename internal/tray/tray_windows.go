@@ -114,6 +114,7 @@ var (
 	loadBooleanSettings    = config.LoadBooleanSettings
 	toggleBooleanSetting   = config.ToggleBooleanSetting
 	openSettingsDialog     = func(t *Tray) { t.openSettings() }
+	showSettingsMessage    = showMessage
 	openKeysDialog         = func(t *Tray) { t.openKeys(t.window) }
 )
 
@@ -182,6 +183,7 @@ type Tray struct {
 	agent              backend.Backend
 	running            config.RuntimeConfig
 	backendGen         uint64
+	policyRecovery     string // Tray thread only. Survives closing and reopening Settings.
 	ctx                context.Context
 	window, icon, menu uintptr
 	nid                notifyIconData
