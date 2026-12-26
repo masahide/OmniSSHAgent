@@ -191,3 +191,30 @@ func TestAuditLoggerSkipsOversizeEntriesAndLimitsWarnings(t *testing.T) {
 		t.Fatal("expected one generic warning without event metadata")
 	}
 }
+
+func TestAuditLoggerExactSSHSigCategories(t *testing.T) {
+	log := NewAuditLogger(t.TempDir(), true, nil)
+	defer log.Close()
+	cases := []struct{ namespace, category string }{
+		{"git", "git"}, {"file", "file"}, {"Git", "other"}, {"git ", "other"},
+		{"FILE", "other"}, {" file", "other"}, {" ", "other"}, {"custom-private", "other"}, {"", ""},
+	}
+	for _, tc := range cases {
+		log.LogAudit(backend.AuditEvent{Outcome: backend.AuditAllowed, ActionKind: backend.ActionSSHSig, ActionCategory: tc.namespace})
+	}
+	log.LogAudit(backend.AuditEvent{Outcome: backend.AuditAllowed, ActionKind: backend.ActionSSHAuth, ActionCategory: "git"})
+	data, err := os.ReadFile(log.Path())
+	if err != nil || bytes.Contains(data, []byte("custom-private")) {
+		t.Fatalf("failed to read redacted categories: %v", err)
+	}
+	lines := bytes.Split(bytes.TrimSpace(data), []byte("\n"))
+	if len(lines) != len(cases)+1 || bytes.Contains(lines[len(cases)], []byte("action_category")) {
+		t.Fatal("unexpected record count or category for SSH auth")
+	}
+	for i, tc := range cases {
+		var event backend.AuditEvent
+		if json.Unmarshal(lines[i], &event) != nil || event.ActionCategory != tc.category {
+			t.Errorf("record %d category = %q, want %q", i, event.ActionCategory, tc.category)
+		}
+	}
+}
