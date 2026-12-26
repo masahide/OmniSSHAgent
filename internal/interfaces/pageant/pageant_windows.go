@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/masahide/OmniSSHAgent/internal/backend"
@@ -50,6 +51,7 @@ var (
 	procDestroyWindow         = user32.NewProc("DestroyWindow")
 	procDefWindowProc         = user32.NewProc("DefWindowProcW")
 	procGetMessage            = user32.NewProc("GetMessageW")
+	procPeekMessage           = user32.NewProc("PeekMessageW")
 	procTranslateMessage      = user32.NewProc("TranslateMessage")
 	procDispatchMessage       = user32.NewProc("DispatchMessageW")
 	procPostThreadMessage     = user32.NewProc("PostThreadMessageW")
@@ -110,8 +112,8 @@ type Component struct {
 	readyOnce sync.Once
 
 	// Only the locked window thread and its callback access these fields.
-	window   uintptr
-	stopLoop func()
+	window     uintptr
+	windowLost chan struct{}
 }
 
 func New(b backend.Backend, logger *slog.Logger) *Component {
@@ -122,10 +124,34 @@ func (c *Component) Ready() <-chan error   { return c.ready }
 func (c *Component) reportReady(err error) { c.readyOnce.Do(func() { c.ready <- err }) }
 
 func (c *Component) Start(ctx context.Context) error {
-	return c.start(ctx, ClassName)
+	return c.start(ctx, ClassName, postPageantStop)
 }
 
-func (c *Component) start(ctx context.Context, className string) (resultErr error) {
+func postPageantStop(threadID uint32, window uintptr) bool {
+	ok, _, _ := procPostThreadMessage.Call(uintptr(threadID), wmStopPageant, window, 0)
+	return ok != 0
+}
+
+// A sent WM_CLOSE can destroy the window inside GetMessage. Keep retries
+// off the window thread so it can return from WM_DESTROY and drain its queue.
+func notifyPageantStop(ctx context.Context, lost, done <-chan struct{}, post func() bool) bool {
+	select {
+	case <-done:
+		return false
+	case <-ctx.Done():
+	case <-lost:
+	}
+	for !post() {
+		select {
+		case <-done:
+			return false
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	return true
+}
+
+func (c *Component) start(ctx context.Context, className string, post func(uint32, uintptr) bool) (resultErr error) {
 	defer func() {
 		if resultErr != nil {
 			c.reportReady(resultErr)
@@ -171,22 +197,27 @@ func (c *Component) start(ctx context.Context, className string) (resultErr erro
 		return fmt.Errorf("create Pageant window: %w", windowsError(callErr))
 	}
 	threadID := windows.GetCurrentThreadId()
-	// A sent WM_CLOSE can destroy the window inside GetMessage. Wake the
-	// loop exactly once, even if shutdown and window loss happen together.
-	wake := sync.OnceFunc(func() {
-		procPostThreadMessage.Call(uintptr(threadID), wmStopPageant, window, 0)
-	})
-	c.window, c.stopLoop = window, wake
-	stop := context.AfterFunc(ctx, wake)
+	lost, done := make(chan struct{}), make(chan struct{})
+	c.window, c.windowLost = window, lost
+	posted := make(chan bool, 1)
+	go func() {
+		posted <- notifyPageantStop(ctx, lost, done, func() bool { return post(threadID, window) })
+	}()
+	var consumed bool
 	defer func() {
-		if !stop() {
-			wake() // Wait for any pending post before releasing the thread.
+		// Join the sole sender before releasing the thread. If GetMessage
+		// exited independently, remove any outstanding private wake.
+		close(done)
+		if <-posted && !consumed {
+			var pending message
+			const pmRemove = 1
+			procPeekMessage.Call(uintptr(unsafe.Pointer(&pending)), ^uintptr(0), wmStopPageant, wmStopPageant, pmRemove)
 		}
 		if c.window != 0 {
 			c.window = 0
 			procDestroyWindow.Call(window)
 		}
-		c.stopLoop = nil
+		c.windowLost = nil
 	}()
 	c.reportReady(nil)
 
@@ -196,7 +227,8 @@ func (c *Component) start(ctx context.Context, className string) (resultErr erro
 		if int32(result) == -1 {
 			return fmt.Errorf("GetMessageW: %w", windowsError(callErr))
 		}
-		if result == 0 || (msg.Window == 0 && msg.Message == wmStopPageant && msg.WParam == window) {
+		consumed = msg.Window == 0 && msg.Message == wmStopPageant && msg.WParam == window
+		if result == 0 || consumed {
 			if ctx.Err() == nil && c.window == 0 {
 				return errors.New("Pageant window was destroyed")
 			}
@@ -229,7 +261,7 @@ func windowProc(window uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	if msg == wmDestroy {
 		if c != nil && c.window == window && window != 0 {
 			c.window = 0
-			c.stopLoop()
+			close(c.windowLost)
 		}
 		return 0
 	}

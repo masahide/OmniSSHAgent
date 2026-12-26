@@ -27,6 +27,7 @@ type privatePageant struct {
 	*Component
 	class    string
 	leftQuit chan bool
+	post     func(uint32, uintptr) bool
 }
 
 func newPrivatePageant(b agent.ExtendedAgent, logger *slog.Logger) *privatePageant {
@@ -34,13 +35,14 @@ func newPrivatePageant(b agent.ExtendedAgent, logger *slog.Logger) *privatePagea
 		Component: New(b, logger),
 		class:     fmt.Sprintf("OmniSSHAgentTestPageant-%d-%d", os.Getpid(), testClassID.Add(1)),
 		leftQuit:  make(chan bool, 1),
+		post:      postPageantStop,
 	}
 }
 
 func (p *privatePageant) Start(ctx context.Context) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	err := p.start(ctx, p.class)
+	err := p.start(ctx, p.class, p.post)
 	var msg message
 	const wmQuit, pmRemove = 0x0012, 1
 	peek := user32.NewProc("PeekMessageW")
@@ -79,15 +81,34 @@ func (h healthyListener) Start(ctx context.Context) error {
 }
 
 func TestPageantWindowLifetime(t *testing.T) {
-	for _, unexpected := range []bool{true, false} {
-		name := "normal shutdown"
-		if unexpected {
-			name = "window lost"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name                             string
+		unexpected, failFirst, quitFirst bool
+	}{
+		{name: "normal shutdown"},
+		{name: "window lost", unexpected: true},
+		{name: "retry on shutdown", failFirst: true},
+		{name: "retry on window loss", unexpected: true, failFirst: true},
+		{name: "quit ahead of successful retry", failFirst: true, quitFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			var logs bytes.Buffer
 			logger := slog.New(slog.NewTextHandler(&logs, nil))
 			p := newPrivatePageant(agent.NewKeyring().(agent.ExtendedAgent), logger)
+			var attempts atomic.Int32
+			p.post = func(threadID uint32, window uintptr) bool {
+				if attempts.Add(1) == 1 && tc.failFirst {
+					return false
+				}
+				if tc.quitFirst {
+					// Force an independent loop exit before the private wake.
+					const wmQuit = 0x0012
+					if ok, _, _ := procPostThreadMessage.Call(uintptr(threadID), wmQuit, 0, 0); ok == 0 {
+						t.Error("could not queue test WM_QUIT")
+					}
+				}
+				return postPageantStop(threadID, window)
+			}
 			healthy := healthyListener{make(chan struct{})}
 			states := make(pageantStates, 8)
 			a := app.New([]interfaces.Component{p, healthy}, states, logger)
@@ -104,7 +125,7 @@ func TestPageantWindowLifetime(t *testing.T) {
 				t.Fatal("expected both listeners running")
 			}
 			w := p.window(t)
-			if unexpected {
+			if tc.unexpected {
 				// The owner thread processes WM_CLOSE and destroys its own window.
 				const wmClose = 0x0010
 				user32.NewProc("SendMessageW").Call(w, wmClose, 0, 0)
@@ -138,8 +159,15 @@ func TestPageantWindowLifetime(t *testing.T) {
 				t.Fatal("window still exists after shutdown")
 			}
 			want := 0
-			if unexpected {
+			if tc.unexpected {
 				want = 1
+			}
+			wantPosts := int32(1)
+			if tc.failFirst {
+				wantPosts++
+			}
+			if got := attempts.Load(); got != wantPosts {
+				t.Fatalf("stop delivery attempts = %d, want %d", got, wantPosts)
 			}
 			if len(states) != 0 || strings.Count(logs.String(), "component=pageant") != want {
 				t.Fatalf("unexpected transitions or diagnostics: %s", logs.String())
