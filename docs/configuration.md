@@ -23,8 +23,14 @@ Settings keeps your input and stops before saving. Review those options
 before closing the dialog. Cancel and reopen Settings to load the new backend.
 
 If the file changes during a save, Settings retries the merge once before
-replacement. If Windows has already replaced `config.toml` when a conflict
-is detected, Settings gives the path to the displaced file in a
+replacement. If the file changes again, your unsaved edits stay in the
+dialog. Review them and use **Apply** or **OK** to retry against the latest
+file. If another editor already saved part of your signing policy, the
+retry saves the remaining edits without applying the editor's policy
+to the running agent.
+
+If Windows has already replaced `config.toml` when a conflict is detected,
+Settings gives the path to the displaced file in a
 `.config-recovery-*` folder. The running signing policy and **Start with
 Windows** registration are unchanged. The same file protection applies
 when a failed registration change requires restoring the previous file.

@@ -315,10 +315,21 @@ func TestSettingsFirstSaveConflictRetry(t *testing.T) {
 			if !errors.Is(failure, config.ErrConfigChanged) || !strings.Contains(failure.Error(), "off in the running agent") {
 				t.Fatalf("missing policy notice on final conflict: %v", failure)
 			}
-			submitSettings(t, d, idOK, mbIconWarning)
-			if writes != 2 || b.updates != 0 || d.tray.running.AlwaysConfirm || d.tray.policyRecovery != "" {
-				t.Fatal("an unchanged retry repeated the failed save or changed the running policy")
+			// The editor saved the policy, but the log edit is still ours.
+			if writes != 2 || d.values().LogLevel != "debug" || b.updates != 0 {
+				t.Fatal("lost the outstanding log edit or repeated the save")
 			}
+			submitSettings(t, d, idOK, mbIconWarning)
+			saved, err := config.Load(path)
+			if err != nil || !saved.Backend.AlwaysConfirm || saved.Logging.Level != "debug" || writes != 3 {
+				t.Fatal("explicit retry did not save the remaining log edit")
+			}
+			d = reopenSettings(t, d)
+			submitSettings(t, d, idApply, mbIconWarning)
+			if writes != 3 || b.updates != 0 || d.tray.running.AlwaysConfirm || d.tray.policyRecovery != "" {
+				t.Fatal("an unchanged retry repeated the save or activated the editor's policy")
+			}
+			checkKeyGuard(t, d, errSavedTarget)
 		})
 	}
 }
