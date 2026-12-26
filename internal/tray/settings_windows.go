@@ -94,9 +94,17 @@ type settingsDialog struct {
 	auditLog           uintptr
 	backendNote        uintptr
 	policyNotice       string
+	conflictDraft      *policyDraft
 	autoStart          uintptr
 	loaded             settingsValues
 	logLevel           uintptr
+}
+
+// Preserve both the submitted controls and their validated policy while
+// waiting to learn which edits a concurrent writer already saved.
+type policyDraft struct {
+	values settingsValues
+	target config.RuntimeConfig
 }
 
 // Policy edits are relative to what the dialog showed. The saved file and
@@ -435,6 +443,7 @@ func (d *settingsDialog) displaySettings(cfg config.Config, enabled bool, fileEr
 	comboSelect(d.logLevel, selected)
 	setChecked(d.autoStart, enabled)
 	d.loaded = d.values()
+	d.conflictDraft = nil
 }
 
 // A failed save or registration can leave an editor's matching policy on
@@ -665,11 +674,20 @@ func (d *settingsDialog) applyEdits(canRetry bool) error {
 	if err := v.checkBackendChange(snapshot.Config, d.loaded); err != nil {
 		return d.snapshotFailure(snapshot.Config, true, err)
 	}
-	cfg, edits := v.mergeInto(snapshot.Config, &d.loaded)
+	baseline := d.reconciledBaseline(snapshot.Config.Backend)
+	if baseline != d.loaded {
+		// An earlier invalid attempt can clear the warning while leaving the
+		// draft unresolved. The editor has now saved a requested policy field.
+		// Compare it with the running agent again, even on an unchanged OK.
+		d.tray.policyPending = true
+	}
+	cfg, edits := v.mergeInto(snapshot.Config, &baseline)
 	rt, err := config.Validate(cfg, path, "", os.Getenv("USERPROFILE"))
 	if err != nil {
 		return d.snapshotFailure(snapshot.Config, true, err)
 	}
+	// An invalid draft must not consume a deferred conflict comparison.
+	d.loaded, d.conflictDraft = baseline, nil
 	if v == d.loaded {
 		d.displaySettings(cfg, current, nil)
 		return nil
@@ -678,10 +696,11 @@ func (d *settingsDialog) applyEdits(canRetry bool) error {
 	var rollback func() error
 	if cfg != snapshot.Config {
 		rollback, err = d.saveWithRollback(snapshot, cfg)
-		// Retry a pre-installation conflict once, before refreshing the
-		// controls. A second conflict is a failed save like any other.
-		if canRetry && errors.Is(err, config.ErrConfigChanged) {
-			return d.applyEdits(false)
+		if errors.Is(err, config.ErrConfigChanged) {
+			if canRetry {
+				return d.applyEdits(false)
+			}
+			return d.reviewConflict(err, v, rt, edits)
 		}
 		if err != nil {
 			fallback := snapshot.Config
@@ -715,6 +734,54 @@ func (d *settingsDialog) applyEdits(canRetry bool) error {
 		return v.refreshWarning(err, changeRegistration, applied)
 	}
 	return nil
+}
+
+// Nothing was installed. Keep the controls and their edit baseline for an
+// explicit retry, including the original backend for the user's review.
+func (d *settingsDialog) reviewConflict(conflict error, v settingsValues, requested config.RuntimeConfig, edits policyEdits) error {
+	if edits == (policyEdits{}) && !d.tray.policyPending {
+		return conflict
+	}
+	latest, readErr := config.Load(d.tray.configPath)
+	if readErr == nil {
+		if err := v.checkBackendChange(latest, d.loaded); err != nil {
+			return d.snapshotFailure(latest, true, errors.Join(conflict, err))
+		}
+	}
+	if edits != (policyEdits{}) {
+		d.tray.policyPending = true
+		d.conflictDraft = &policyDraft{values: v, target: requested}
+	}
+	if readErr == nil && latest.Version == config.SchemaVersion {
+		d.loaded, d.conflictDraft = d.reconciledBaseline(latest.Backend), nil
+	}
+	d.policyNotice = d.tray.policyNotice(latest, readErr == nil)
+	d.updateBackendControls()
+	if d.policyNotice != "" {
+		conflict = fmt.Errorf("%w\n\n%s", conflict, d.policyNotice)
+	}
+	return errors.Join(conflict, readErr)
+}
+
+// A draft can repair an invalid field such as the log level. Compare each
+// saved policy value independently so the repair cannot activate another
+// editor's choice. The full validation still runs before saving.
+func (d *settingsDialog) reconciledBaseline(saved config.BackendConfig) settingsValues {
+	baseline := d.loaded
+	draft := d.conflictDraft
+	if draft == nil || saved.Type != config.BackendEmbedded {
+		return baseline
+	}
+	if saved.AlwaysConfirm == draft.target.AlwaysConfirm {
+		baseline.AlwaysConfirm = draft.values.AlwaysConfirm
+	}
+	if timeout, err := saved.EffectiveConfirmTimeout(); err == nil && timeout == draft.target.ConfirmTimeout {
+		baseline.ConfirmTimeout = draft.values.ConfirmTimeout
+	}
+	if lifetime, err := saved.EffectiveDefaultLifetime(); err == nil && lifetime == draft.target.DefaultLifetime {
+		baseline.DefaultLifetime = draft.values.DefaultLifetime
+	}
+	return baseline
 }
 
 // Keep the last confirmed file as the fallback if refresh also fails.
