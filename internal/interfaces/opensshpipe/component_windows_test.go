@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -111,6 +112,13 @@ func TestPipeSecurityDescriptorAllowsOnlySystemAndCurrentUser(t *testing.T) {
 	if _, err := windows.SecurityDescriptorFromString(sddl); err != nil {
 		t.Fatalf("invalid SDDL: %v", err)
 	}
+}
+
+func TestRejectsInvalidEd25519Add(t *testing.T) {
+	component := New(testBackend(t), nil)
+	testutil.CheckInvalidAgentAdd(t, func(conn net.Conn) {
+		component.handle(t.Context(), conn)
+	}, nil)
 }
 
 func TestAgentOperationsThroughNamedPipe(t *testing.T) {
