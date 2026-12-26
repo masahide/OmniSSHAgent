@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
 
 func snapshotForTest(t *testing.T, path string) Snapshot {
@@ -171,49 +173,71 @@ func TestRollbackPreservesEditAtReplacement(t *testing.T) {
 }
 
 func TestRollbackPartialReplacement(t *testing.T) {
-	for _, concurrent := range []bool{false, true} {
-		name := "missing destination"
-		if concurrent {
-			name = "another writer created the destination"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		rollback   bool
+		concurrent bool
+	}{
+		{"save restored", false, false},
+		{"save displaced", false, true},
+		{"rollback restored", true, false},
+		{"rollback displaced", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.toml")
 			cfg := Default()
 			if err := Save(path, cfg); err != nil {
 				t.Fatal(err)
 			}
+			expected := cfg
 			cfg.Logging.Level = "debug"
-			failure := errors.New("replacement failed")
+			failure := windows.ERROR_UNABLE_TO_MOVE_REPLACEMENT_2
 			var recovery string
-			rollback, err := snapshotForTest(t, path).saveWithRollback(cfg, replaceWithBackup, func(path, staged, backup string) error {
+			partial := func(path, staged, backup string) error {
 				recovery = backup
 				if err := os.Rename(path, backup); err != nil {
 					t.Fatal(err)
 				}
-				if concurrent {
-					cfg.Logging.Level = "warn"
-					if err := Save(path, cfg); err != nil {
+				if tc.concurrent {
+					expected.Logging.Level = "warn"
+					if err := Save(path, expected); err != nil {
 						t.Fatal(err)
 					}
 				}
 				return failure
-			})
-			if err != nil {
-				t.Fatal(err)
 			}
-			err = rollback()
-			if !errors.Is(err, failure) {
-				t.Fatalf("lost replacement error: %v", err)
+			install, restore := partial, replaceWithBackup
+			if tc.rollback {
+				install, restore = replaceWithBackup, partial
+				expected = cfg
 			}
-			if concurrent {
-				if recovery == "" || !strings.Contains(err.Error(), recovery) {
+			displaced := expected
+			rollback, err := snapshotForTest(t, path).saveWithRollback(cfg, install, restore)
+			if tc.rollback {
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = rollback()
+			} else if rollback != nil {
+				t.Fatal("failed save returned a rollback function")
+			}
+			var installed *InstalledError
+			var retained *PartialReplacementError
+			if !errors.Is(err, failure) || errors.Is(err, ErrConfigChanged) || errors.As(err, &installed) ||
+				errors.As(err, &retained) != tc.concurrent {
+				t.Fatalf("incorrect partial replacement result: %v", err)
+			}
+			if tc.concurrent {
+				if recovery == "" || retained.RecoveryPath != recovery || !strings.Contains(err.Error(), recovery) {
 					t.Fatalf("missing recovery path: %v", err)
 				}
-				if saved, err := Load(recovery); err != nil || saved.Logging.Level != "debug" {
+				if saved, err := Load(recovery); err != nil || saved != displaced {
 					t.Fatalf("lost displaced file: %v", err)
 				}
+			} else if _, err := os.Stat(recovery); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("restoration did not consume the recovery file")
 			}
-			if active, err := Load(path); err != nil || active != cfg {
+			if active, err := Load(path); err != nil || active != expected {
 				t.Fatalf("unexpected active file: level=%q err=%v", active.Logging.Level, err)
 			}
 		})
