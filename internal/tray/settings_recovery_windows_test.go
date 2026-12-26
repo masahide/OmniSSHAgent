@@ -342,84 +342,61 @@ func TestSettingsLateConflictWithRegistrationRefreshFailure(t *testing.T) {
 	}
 }
 
-// Exclude every other open of the saved file, like an exclusive reader.
-func holdExclusiveSettingsFile(t *testing.T, path string) *os.File {
-	t.Helper()
-	name, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h, err := windows.CreateFile(name, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, 0, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := os.NewFile(uintptr(h), path)
-	t.Cleanup(func() { _ = f.Close() })
-	return f
-}
-
-// A failed refresh that cannot read config.toml must not present its stale
-// fallback as the saved policy, even when that fallback differs from the
-// running agent. Only a successful read can confirm or contradict it.
+// A registration failure can leave the new file installed but unreadable.
+// Only a fresh read can confirm its policy or clear an earlier recovery path.
 func TestSettingsStaleFallbackPolicyNotice(t *testing.T) {
-	const unverifiedNotice = "The saved signing policy could not be verified."
 	for _, tc := range []struct {
 		name    string
 		running bool
+		live    string
 		saved   string
 	}{
-		{"enable confirmation", false, "on in config.toml and off in the running agent"},
-		{"disable confirmation", true, "off in config.toml and on in the running agent"},
+		{"enable confirmation", false, "off in the running agent", "on in config.toml"},
+		{"disable confirmation", true, "on in the running agent", "off in config.toml"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var registered bool
 			d, b := hiddenSettings(t, &registered)
 			if tc.running {
 				setChecked(d.alwaysConfirm, true)
-				if err := d.applyChanges(); err != nil {
-					t.Fatal(err)
-				}
+				submitSettings(t, d, idApply, 0)
 			}
 			path := d.tray.configPath
 			running, updates := d.tray.running, b.updates
-			const recovery = "retained-recovery.toml"
-			d.tray.policyRecovery = recovery
+			original, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Retain a real copy, then restore the timeout in the next save.
+			timeout := d.loaded.ConfirmTimeout
+			setWindowText(d.confirmTimeout, "47s")
+			recovery := retainSettingsCopy(t, d)
+			setWindowText(d.confirmTimeout, timeout)
 
-			// The registration write fails after the policy was saved, and an
-			// exclusive reader blocks the refresh that follows the failure.
+			// Block both rollback and refresh after the new policy is saved.
 			var reader *os.File
 			writeErr := errors.New("registration unavailable")
 			setAutoStartEnabled = func(bool) error {
-				reader = holdExclusiveSettingsFile(t, path)
+				reader = holdSettingsReader(t, path, 0)
 				return writeErr
 			}
 			setChecked(d.alwaysConfirm, !tc.running)
 			setChecked(d.autoStart, true)
-			err := d.applyChanges()
-			if err == nil || !errors.Is(err, writeErr) || !strings.Contains(err.Error(), unverifiedNotice) ||
-				strings.Contains(err.Error(), "Always confirm is") {
-				t.Fatalf("stale fallback was reported as the saved policy: %v", err)
+			err = submitSettings(t, d, idApply, mbIconError)
+			if !errors.Is(err, writeErr) || !errors.Is(err, windows.ERROR_SHARING_VIOLATION) ||
+				!d.tray.policyPending || d.tray.policyRecovery != recovery {
+				t.Fatalf("lost registration error, sharing error or pending recovery: %v", err)
 			}
-			if !d.tray.policyPending || d.tray.policyRecovery != recovery || d.policyNotice != unverifiedNotice ||
-				!strings.Contains(windowText(d.backendNote), unverifiedNotice) {
-				t.Fatal("unverified refresh dropped the pending policy or recovery path")
-			}
-			if registered || b.updates != updates || d.tray.running != running {
-				t.Fatal("unverified refresh changed registration or the running policy")
-			}
-
-			// Once the file is readable, the saved policy is compared again.
-			if reader == nil {
-				t.Fatal("registration hook did not block the file")
-			}
+			checkUnverifiedPolicy(t, d, err, tc.live)
 			if err := reader.Close(); err != nil {
 				t.Fatal(err)
 			}
-			err = submitSettings(t, d, idApply, mbIconWarning)
-			var pending *pendingPolicyWarning
-			if !errors.As(err, &pending) || !strings.Contains(err.Error(), tc.saved) ||
-				strings.Contains(err.Error(), unverifiedNotice) || !d.tray.policyPending {
-				t.Fatalf("subsequent real disagreement was not reported: %v", err)
+
+			warning := submitSettings(t, d, idApply, mbIconWarning)
+			want := tc.saved + " and " + tc.live
+			if !strings.Contains(warning.Error(), want) || !strings.Contains(windowText(d.backendNote), want) ||
+				!strings.Contains(warning.Error(), recovery) || d.tray.policyRecovery != recovery {
+				t.Fatalf("missing verified difference or recovery path: %v", warning)
 			}
 			checkKeyGuard(t, d, errSavedTarget)
 
@@ -433,7 +410,10 @@ func TestSettingsStaleFallbackPolicyNotice(t *testing.T) {
 			submitSettings(t, d, idApply, 0)
 			if d.policyNotice != "" || d.tray.policyPending || d.tray.policyRecovery != "" ||
 				b.updates != updates || d.tray.running != running || registered {
-				t.Fatal("subsequent agreement left stale guidance or changed the running policy")
+				t.Fatal("agreement left stale guidance or changed the running state")
+			}
+			if got, err := os.ReadFile(recovery); err != nil || !bytes.Equal(got, original) {
+				t.Fatal("lost the earlier recovery copy")
 			}
 			checkKeyGuard(t, d, nil)
 		})
@@ -541,21 +521,19 @@ func TestSettingsRegistrationRollbackNotice(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "moved":
+				checkUnverifiedPolicy(t, d, err, "off in the running agent")
 				if err := os.Rename(path+".tmp", path); err != nil {
 					t.Fatal(err)
 				}
+				// Only a fresh read can establish the saved setting.
+				err = submitSettings(t, d, idApply, mbIconWarning)
 			}
 			want := "on in config.toml and off in the running agent"
 			if tc.running {
 				want = "off in config.toml and on in the running agent"
 			}
-			// While the file is unavailable, no difference can be confirmed.
-			initial, inline := want, want
-			if tc.rollback == "moved" {
-				initial, inline = "could not be verified", "could not be verified"
-			}
-			if !strings.Contains(err.Error(), initial) {
-				t.Errorf("initial error omitted the inactive policy: %v", err)
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("missing inactive policy after reading the file: %v", err)
 			}
 			check := func(wantRegistration bool) {
 				t.Helper()
@@ -567,7 +545,7 @@ func TestSettingsRegistrationRollbackNotice(t *testing.T) {
 					registered != wantRegistration || isChecked(d.autoStart) != wantRegistration {
 					t.Fatal("unexpected saved, running or registration state")
 				}
-				if note := windowText(d.backendNote); !strings.Contains(note, inline) || strings.Contains(note, "both files") {
+				if note := windowText(d.backendNote); !strings.Contains(note, want) || strings.Contains(note, "both files") {
 					t.Errorf("wrong inline notice: %q", note)
 				}
 				checkSettingsMenu(t, d, true, wantRegistration)
@@ -583,8 +561,6 @@ func TestSettingsRegistrationRollbackNotice(t *testing.T) {
 				}
 			}
 			check(false)
-			// The first successful retry reads the restored file again.
-			inline = want
 			retry(idApply, "Start with Windows is off")
 			retry(idOK, "Start with Windows is off")
 			if writes != 1 {

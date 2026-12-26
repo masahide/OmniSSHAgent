@@ -23,8 +23,14 @@ Settings keeps your input and stops before saving. Review those options
 before closing the dialog. Cancel and reopen Settings to load the new backend.
 
 If the file changes during a save, Settings retries the merge once before
-replacement. If Windows has already replaced `config.toml` when a conflict
-is detected, Settings gives the path to the displaced file in a
+replacement. If the file changes again, your unsaved edits stay in the
+dialog. Review them and use **Apply** or **OK** to retry against the latest
+file. If another editor already saved part of your signing policy, the
+retry saves the remaining edits without applying the editor's policy
+to the running agent.
+
+If Windows has already replaced `config.toml` when a conflict is detected,
+Settings gives the path to the displaced file in a
 `.config-recovery-*` folder. The running signing policy and **Start with
 Windows** registration are unchanged. The same file protection applies
 when a failed registration change requires restoring the previous file.
@@ -39,8 +45,15 @@ checkbox can still show that choice even when Settings could not write
 the file, skipped the write or restored the editor's version.
 
 When a signing policy edit fails, Settings reports any difference between
-the saved and running policies in the error and in the dialog. The notice
-remains when you reopen Settings or submit an unchanged **Apply** or **OK**.
+the saved and running policies in the error and in the dialog. If Settings
+cannot verify `config.toml`, the controls may show outdated values. The
+notice still tells you whether the running embedded agent requires
+confirmation for every signature. If a later **Apply** or **OK** cannot
+read or validate the file, Settings updates the notice and keeps your
+unsaved edits. Check the file and use **Apply** to try again.
+
+The notice remains while the policies differ, even if you reopen Settings
+or submit an unchanged **Apply** or **OK**.
 Changing only the log level or **Start with Windows** leaves the policy
 pending.
 
