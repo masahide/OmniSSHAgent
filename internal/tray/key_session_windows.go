@@ -31,16 +31,25 @@ func (t *Tray) SetBackend(b backend.Backend, running config.RuntimeConfig) {
 	t.backendGen++
 }
 
-func (t *Tray) applyPolicyUpdate(rt config.RuntimeConfig) {
-	if rt.BackendType != config.BackendEmbedded {
+func (t *Tray) applyPolicyUpdate(rt config.RuntimeConfig, edits policyEdits) {
+	if rt.BackendType != config.BackendEmbedded || edits == (policyEdits{}) {
 		return
 	}
 	t.mu.Lock()
 	b := t.agent
 	gen := t.backendGen
-	runningEmbedded := t.running.BackendType == config.BackendEmbedded
+	running := t.running
 	t.mu.Unlock()
-	if !runningEmbedded || !applyPolicyUpdate(b, rt) {
+	if !edits.alwaysConfirm {
+		rt.AlwaysConfirm = running.AlwaysConfirm
+	}
+	if !edits.confirmTimeout {
+		rt.ConfirmTimeout = running.ConfirmTimeout
+	}
+	if !edits.defaultLifetime {
+		rt.DefaultLifetime = running.DefaultLifetime
+	}
+	if running.BackendType != config.BackendEmbedded || sameKeyTarget(running, rt) || !applyPolicyUpdate(b, rt) {
 		return
 	}
 	t.mu.Lock()
