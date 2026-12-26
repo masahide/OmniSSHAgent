@@ -38,29 +38,34 @@ func TestNonceRoundTrip(t *testing.T) {
 	text := "!<socket >123 s " + nonceText(nonce)
 	got, ok := parseSocketNonce(text)
 	if !ok || !bytes.Equal(got, nonce) {
-		t.Fatalf("%x %v", got, ok)
+		t.Fatal("nonce round trip failed")
 	}
 }
 
 func TestIntegrationHandshakeListAndCleanup(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "agent.sock")
+	path := filepath.Join(sharedSocketDir(t), "agent.sock")
 	component := New(extendedKeyring{agent.NewKeyring()}, path, time.Second, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- component.Start(ctx) }()
-	var description string
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		data, err := os.ReadFile(path)
-		if err == nil {
-			description = string(data)
-			break
+	select {
+	case err := <-component.Ready():
+		if err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(10 * time.Millisecond)
+	case <-time.After(3 * time.Second):
+		t.Fatal("listener startup timed out")
 	}
-	if description == "" {
-		cancel()
-		t.Fatal("socket description was not created")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	description := string(data)
+	for _, file := range []string{path, path + ".owner"} {
+		t.Run(filepath.Base(file), func(t *testing.T) {
+			checkPrivateSocket(t, socketSecurityInfo(t, file))
+		})
 	}
 	socketPath, err := windows.UTF16PtrFromString(path)
 	if err != nil {
@@ -94,7 +99,7 @@ func TestIntegrationHandshakeListAndCleanup(t *testing.T) {
 	}
 	gotNonce := make([]byte, 16)
 	if _, err := io.ReadFull(conn, gotNonce); err != nil || !bytes.Equal(gotNonce, nonce) {
-		t.Fatalf("nonce=%x err=%v", gotNonce, err)
+		t.Fatal("invalid handshake response")
 	}
 	pidBlock := make([]byte, 12)
 	if _, err := conn.Write(pidBlock[:5]); err != nil {
@@ -111,7 +116,7 @@ func TestIntegrationHandshakeListAndCleanup(t *testing.T) {
 	}
 	keys, err := agent.NewClient(conn).List()
 	if err != nil || len(keys) != 0 {
-		t.Fatalf("keys=%v err=%v", keys, err)
+		t.Fatalf("key count=%d err=%v", len(keys), err)
 	}
 	_ = conn.Close()
 

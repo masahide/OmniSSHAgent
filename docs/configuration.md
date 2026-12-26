@@ -119,8 +119,13 @@ level = "info"
   notification-area menu or the Settings dialog.
 - `tray.show_sign_notifications` is reserved for a future feature and has no
   effect in the current release.
-- An empty Cygwin path resolves to
-  `%USERPROFILE%\.ssh\omnisshagent-cygwin.sock`; an override must be absolute.
+- An empty Cygwin `socket_path` resolves to
+  `%USERPROFILE%\.ssh\omnisshagent-cygwin.sock`. Use an absolute file path
+  in a directory you control on a volume with persistent Windows ACLs.
+  The descriptor and its `.owner` marker contain a connection nonce.
+  OmniSSHAgent grants only the current user and `SYSTEM` access from creation,
+  including while the files have temporary names. The Cygwin interface
+  cannot start if it cannot verify these permissions.
 - `logging.level` accepts `debug`, `info`, `warn`, or `error`.
 
 ## Embedded backend
