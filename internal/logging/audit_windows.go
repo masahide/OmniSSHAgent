@@ -32,7 +32,7 @@ func openProtectedAuditFile(path string) (*os.File, error) {
 		SecurityDescriptor: sd,
 	}
 	// Allow readers and rotation, but keep a single writer for size accounting.
-	access := uint32(windows.FILE_APPEND_DATA | windows.FILE_READ_ATTRIBUTES | windows.WRITE_DAC | windows.READ_CONTROL | windows.SYNCHRONIZE)
+	access := uint32(windows.FILE_APPEND_DATA | windows.FILE_READ_DATA | windows.FILE_READ_ATTRIBUTES | windows.WRITE_DAC | windows.READ_CONTROL | windows.SYNCHRONIZE)
 	share := uint32(windows.FILE_SHARE_READ | windows.FILE_SHARE_DELETE)
 	handle, err := windows.CreateFile(
 		pathPtr,

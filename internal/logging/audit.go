@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -35,11 +36,12 @@ type AuditLogger struct {
 	maxBackups int
 	errLogger  *slog.Logger
 
-	mu          sync.Mutex
-	enabled     bool
-	file        *os.File
-	size        int64
-	lastErrTime time.Time
+	mu           sync.Mutex
+	enabled      bool
+	file         io.WriteCloser
+	size         int64
+	needsNewline bool
+	lastErrTime  time.Time
 }
 
 var _ backend.Auditor = (*AuditLogger)(nil)
@@ -96,29 +98,48 @@ func (a *AuditLogger) LogAudit(evt backend.AuditEvent) {
 		a.reportErrorLocked("open audit log", err)
 		return
 	}
-	if a.size > 0 && a.size+int64(len(line)) > a.maxBytes {
+	needed := int64(len(line))
+	if a.needsNewline {
+		needed++
+	}
+	if a.size > a.maxBytes-needed {
 		if err := a.rotateLocked(); err != nil {
 			a.reportErrorLocked("rotate audit log", err)
 			return
 		}
 	}
-	n, err := a.file.Write(line)
-	a.size += int64(n)
-	if err != nil {
-		a.reportErrorLocked("write audit log", err)
+	if a.needsNewline {
+		line = append([]byte{'\n'}, line...)
 	}
+	n, err := a.file.Write(line)
+	if err == nil && n != len(line) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		// Recheck the real size and final byte before the next event.
+		_ = a.closeFileLocked()
+		a.reportErrorLocked("write audit log", err)
+		return
+	}
+	a.size += int64(n)
+	a.needsNewline = false
 }
 
 func (a *AuditLogger) Close() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.enabled = false
+	return a.closeFileLocked()
+}
+
+func (a *AuditLogger) closeFileLocked() error {
 	if a.file == nil {
 		return nil
 	}
 	err := a.file.Close()
 	a.file = nil
 	a.size = 0
+	a.needsNewline = false
 	return err
 }
 
@@ -138,20 +159,24 @@ func (a *AuditLogger) ensureOpenLocked() error {
 		_ = f.Close()
 		return err
 	}
+	// A complete unterminated line and an interrupted write both need a
+	// separator. Inspect only the final byte and preserve all prior contents.
+	if info.Size() != 0 {
+		var last [1]byte
+		if _, err := f.ReadAt(last[:], info.Size()-1); err != nil {
+			_ = f.Close()
+			return err
+		}
+		a.needsNewline = last[0] != '\n'
+	}
 	a.file = f
 	a.size = info.Size()
 	return nil
 }
 
 func (a *AuditLogger) rotateLocked() error {
-	if a.file != nil {
-		if err := a.file.Close(); err != nil {
-			a.file = nil
-			a.size = 0
-			return err
-		}
-		a.file = nil
-		a.size = 0
+	if err := a.closeFileLocked(); err != nil {
+		return err
 	}
 	base := a.Path()
 	if a.maxBackups == 0 {

@@ -8,6 +8,7 @@ package logging
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -216,5 +217,113 @@ func TestAuditLoggerExactSSHSigCategories(t *testing.T) {
 		if json.Unmarshal(lines[i], &event) != nil || event.ActionCategory != tc.category {
 			t.Errorf("record %d category = %q, want %q", i, event.ActionCategory, tc.category)
 		}
+	}
+}
+
+func numberedEvent(id int) backend.AuditEvent {
+	return backend.AuditEvent{Timestamp: time.Unix(1, 0).UTC(), Outcome: backend.AuditAllowed,
+		CallerPID: uint32(id), CallerProcess: "private-marker.exe"}
+}
+
+func TestAuditLoggerReopensAtLineBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name, previous string
+	}{
+		{"empty", ""},
+		{"terminated", "{\"id\":1}\n"},
+		{"unterminated", "{\"id\":1}"},
+		{"partial", "{\"id\":1}\n{\"marker\":\"private-fragment"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var warnings bytes.Buffer
+			log := NewAuditLogger(t.TempDir(), true, slog.New(slog.NewTextHandler(&warnings, nil)))
+			defer log.Close()
+			if err := os.WriteFile(log.Path(), []byte(tc.previous), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for id := 2; id <= 3; id++ {
+				log.LogAudit(numberedEvent(id))
+			}
+			data, err := os.ReadFile(log.Path())
+			if err != nil {
+				t.Fatal(err)
+			}
+			prefix := tc.previous
+			if prefix != "" && !strings.HasSuffix(prefix, "\n") {
+				prefix += "\n"
+			}
+			rest, ok := bytes.CutPrefix(data, []byte(prefix))
+			if !ok || strings.Contains(warnings.String(), "private-fragment") {
+				t.Fatal("existing log was changed, joined to a new event or included in warnings")
+			}
+			lines := bytes.Split(rest, []byte("\n"))
+			if len(lines) != 3 || len(lines[2]) != 0 {
+				t.Fatal("expected two new complete JSON lines")
+			}
+			for i, line := range lines[:2] {
+				var event backend.AuditEvent
+				if json.Unmarshal(line, &event) != nil || int(event.CallerPID) != i+2 {
+					t.Fatalf("invalid new event %d", i)
+				}
+			}
+		})
+	}
+}
+
+func TestAuditLoggerCountsRecoveredNewline(t *testing.T) {
+	previous := []byte("{\"id\":1}")
+	evt := numberedEvent(2)
+	raw, err := json.Marshal(evt.Sanitize())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only the final newline on the new record fits. A separator requires rotation.
+	limit := int64(len(previous) + len(raw) + 1)
+	log := NewAuditLoggerWithLimits(t.TempDir(), true, limit, 1, nil)
+	defer log.Close()
+	if err := os.WriteFile(log.Path(), previous, 0600); err != nil {
+		t.Fatal(err)
+	}
+	log.LogAudit(evt)
+	data, err := os.ReadFile(log.Path())
+	if err != nil || !bytes.Equal(data, append(raw, '\n')) || int64(len(data)) > limit {
+		t.Fatalf("new entry not rotated into a complete line: %v", err)
+	}
+	backup, err := os.ReadFile(log.Path() + ".1")
+	if err != nil || !bytes.Equal(backup, previous) {
+		t.Fatalf("old contents not retained: %v", err)
+	}
+}
+
+type shortAuditWriter struct{ io.WriteCloser }
+
+func (w shortAuditWriter) Write(p []byte) (int, error) {
+	return w.WriteCloser.Write(p[:len(p)/2])
+}
+
+func TestAuditLoggerReopensAfterShortWrite(t *testing.T) {
+	var warnings bytes.Buffer
+	log := NewAuditLogger(t.TempDir(), true, slog.New(slog.NewTextHandler(&warnings, nil)))
+	defer log.Close()
+	log.LogAudit(numberedEvent(1))
+	log.file = shortAuditWriter{log.file}
+	log.LogAudit(numberedEvent(2))
+	log.LogAudit(numberedEvent(3))
+	data, err := os.ReadFile(log.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.Split(bytes.TrimSpace(data), []byte("\n"))
+	if len(lines) != 3 || json.Valid(lines[1]) {
+		t.Fatal("expected the interrupted line between complete records")
+	}
+	for _, i := range []int{0, 2} {
+		var event backend.AuditEvent
+		if json.Unmarshal(lines[i], &event) != nil || int(event.CallerPID) != i+1 {
+			t.Fatalf("missing complete record %d", i+1)
+		}
+	}
+	if strings.Count(warnings.String(), "audit logging unavailable") != 1 || strings.Contains(warnings.String(), "private-marker") {
+		t.Fatal("expected one generic warning for a short write")
 	}
 }
