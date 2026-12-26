@@ -637,6 +637,20 @@ func (d *settingsDialog) applyChanges() error {
 	return err
 }
 
+// A failed Apply must preserve the draft and its baseline. Refresh only an
+// existing notice, checking the file independently of any invalid input.
+func (d *settingsDialog) snapshotFailure(saved config.Config, read bool, err error) error {
+	if !d.tray.policyPending {
+		return err
+	}
+	d.policyNotice = d.tray.policyNotice(saved, read)
+	d.updateBackendControls()
+	if d.policyNotice == "" {
+		return err
+	}
+	return fmt.Errorf("%w\n\n%s", err, d.policyNotice)
+}
+
 func (d *settingsDialog) applyEdits(canRetry bool) error {
 	v := d.values()
 	current, err := autoStartEnabled()
@@ -646,15 +660,15 @@ func (d *settingsDialog) applyEdits(canRetry bool) error {
 	path := d.tray.configPath
 	snapshot, err := config.LoadSnapshot(path)
 	if err != nil {
-		return err
+		return d.snapshotFailure(snapshot.Config, false, err)
 	}
 	if err := v.checkBackendChange(snapshot.Config, d.loaded); err != nil {
-		return err
+		return d.snapshotFailure(snapshot.Config, true, err)
 	}
 	cfg, edits := v.mergeInto(snapshot.Config, &d.loaded)
 	rt, err := config.Validate(cfg, path, "", os.Getenv("USERPROFILE"))
 	if err != nil {
-		return err
+		return d.snapshotFailure(snapshot.Config, true, err)
 	}
 	if v == d.loaded {
 		d.displaySettings(cfg, current, nil)

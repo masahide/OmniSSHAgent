@@ -42,8 +42,9 @@ When a signing policy edit fails, Settings reports any difference between
 the saved and running policies in the error and in the dialog. If Settings
 cannot verify `config.toml`, the controls may show outdated values. The
 notice still tells you whether the running embedded agent requires
-confirmation for every signature. Check the file and reopen Settings or
-use **Apply** to read it again.
+confirmation for every signature. If a later **Apply** or **OK** cannot
+read or validate the file, Settings updates the notice and keeps your
+unsaved edits. Check the file and use **Apply** to try again.
 
 The notice remains while the policies differ, even if you reopen Settings
 or submit an unchanged **Apply** or **OK**.
