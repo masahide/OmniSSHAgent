@@ -25,6 +25,7 @@ type Component struct {
 	logger    *slog.Logger
 	ready     chan error
 	readyOnce sync.Once
+	failed    chan error
 }
 
 func New(b backend.Backend, logger *slog.Logger) *Component {
@@ -37,11 +38,13 @@ func newWithPipePath(b backend.Backend, pipePath string, logger *slog.Logger) *C
 		pipePath: pipePath,
 		logger:   logger,
 		ready:    make(chan error, 1),
+		failed:   make(chan error, 1),
 	}
 }
 
 func (c *Component) Name() string          { return "openssh" }
 func (c *Component) Ready() <-chan error   { return c.ready }
+func (c *Component) Failed() <-chan error  { return c.failed }
 func (c *Component) reportReady(err error) { c.readyOnce.Do(func() { c.ready <- err }) }
 
 func (c *Component) Start(ctx context.Context) (resultErr error) {
@@ -61,7 +64,10 @@ func (c *Component) Start(ctx context.Context) (resultErr error) {
 	if err != nil {
 		return fmt.Errorf("listen on OpenSSH Named Pipe %s: %w", c.pipePath, err)
 	}
+	return c.serve(ctx, listener)
+}
 
+func (c *Component) serve(ctx context.Context, listener net.Listener) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	var clients sync.WaitGroup
 	defer func() {
@@ -81,7 +87,9 @@ func (c *Component) Start(ctx context.Context) (resultErr error) {
 			if runCtx.Err() != nil {
 				return nil
 			}
-			return fmt.Errorf("accept OpenSSH Named Pipe client: %w", err)
+			failure := fmt.Errorf("accept OpenSSH Named Pipe client: %w", err)
+			c.failed <- failure
+			return failure
 		}
 		clients.Add(1)
 		go func() {

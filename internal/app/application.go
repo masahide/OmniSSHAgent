@@ -74,7 +74,18 @@ func (a *Application) Run(parent context.Context) {
 				}
 			}
 			startup <- result{i, startupErr}
-			err := <-stopped
+			var failed <-chan error
+			if reporter, ok := component.(interfaces.FailureReporter); ok {
+				failed = reporter.Failed()
+			}
+			var err error
+			select {
+			case err = <-stopped:
+			case err = <-failed:
+				// Report only the first failure. Keep this worker in the
+				// shutdown wait group until the component finishes cleanup.
+				defer func() { <-stopped }()
+			}
 			if startupErr == nil && ctx.Err() == nil {
 				exits <- result{i, err}
 			}

@@ -364,6 +364,11 @@ For example, another Pageant implementation may already own the Pageant window
 class, or another agent may own the standard OpenSSH Named Pipe in embedded
 mode, while unrelated interfaces remain usable.
 
+The tray also reports **Degraded** if the Pageant window disappears. If the
+embedded OpenSSH pipe stops accepting connections, the tray updates before
+pending confirmations finish. A rejected signing request alone does not
+change the listener state.
+
 ### Configuration error
 
 The configuration file is invalid. Compatibility interfaces are not started,
