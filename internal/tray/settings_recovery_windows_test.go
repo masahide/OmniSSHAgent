@@ -353,6 +353,10 @@ func TestSettingsRegistrationRollbackNotice(t *testing.T) {
 		{"read only", false, "readonly"},
 		{"unavailable during refresh", false, "moved"},
 		{"restored", false, "success"},
+		{"matching enable without write", false, "matching"},
+		{"matching disable without write", true, "matching"},
+		{"matching enable with rollback", false, "restore editor"},
+		{"matching disable with rollback", true, "restore editor"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var registered bool
@@ -378,6 +382,12 @@ func TestSettingsRegistrationRollbackNotice(t *testing.T) {
 				if err != nil {
 					return err
 				}
+				if saved != nil {
+					if bytes.Equal(data, saved) != (tc.rollback == "matching") {
+						return errors.New("unexpected file state before registration")
+					}
+					return writeErr
+				}
 				saved = data
 				switch tc.rollback {
 				case "editor":
@@ -399,6 +409,21 @@ func TestSettingsRegistrationRollbackNotice(t *testing.T) {
 			}
 			setChecked(d.alwaysConfirm, !tc.running)
 			setChecked(d.autoStart, true)
+			if tc.rollback == "matching" || tc.rollback == "restore editor" {
+				// Before Apply reads its snapshot, another editor saves the same
+				// confirmation choice plus a file-only change. Only a separate
+				// log-level edit should require a write and subsequent rollback.
+				if tc.rollback == "restore editor" {
+					comboSelect(d.logLevel, 0)
+				}
+				cfg, err := config.Load(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg.Backend.AlwaysConfirm = !tc.running
+				cfg.Backend.AuditLog = true
+				saved = saveEditedSettings(t, path, cfg)
+			}
 			err := submitSettings(t, d, idOK, mbIconError)
 			var installed *config.InstalledError
 			if d.hwnd == 0 || writes != 1 || !errors.Is(err, writeErr) || errors.As(err, &installed) || d.tray.policyRecovery != "" {
@@ -426,13 +451,16 @@ func TestSettingsRegistrationRollbackNotice(t *testing.T) {
 			if tc.running {
 				want = "off in config.toml and on in the running agent"
 			}
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("initial error omitted the inactive policy: %v", err)
+			}
 			check := func(wantRegistration bool) {
 				t.Helper()
 				if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, saved) {
 					t.Fatal("rollback or retry overwrote the installed file")
 				}
 				if testRunningConfig(t, path).AlwaysConfirm == tc.running || isChecked(d.alwaysConfirm) == tc.running ||
-					d.tray.running.AlwaysConfirm != tc.running || b.updates != updates ||
+					d.tray.running.AlwaysConfirm != tc.running || d.tray.running.AuditLog || b.updates != updates ||
 					registered != wantRegistration || isChecked(d.autoStart) != wantRegistration {
 					t.Fatal("unexpected saved, running or registration state")
 				}

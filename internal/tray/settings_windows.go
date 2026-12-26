@@ -660,11 +660,18 @@ func (d *settingsDialog) applyOnce() error {
 	changeRegistration := v.AutoStart != d.loaded.AutoStart && v.AutoStart != current
 	if changeRegistration {
 		if err := setAutoStartEnabled(v.AutoStart); err != nil {
+			// The editor may already have saved the requested policy. Even
+			// a successful rollback can restore that value without applying it.
+			d.tray.markPolicyPending(edits, nil)
 			restored, failure := d.tray.registrationFailure(err, rollback, edits)
 			if restored {
 				cfg = snapshot.Config
 			}
-			return errors.Join(failure, d.refresh(cfg, current))
+			refreshErr := d.refresh(cfg, current)
+			if d.policyNotice != "" {
+				failure = fmt.Errorf("%w\n\n%s", failure, d.policyNotice)
+			}
+			return errors.Join(failure, refreshErr)
 		}
 		current = v.AutoStart
 	}

@@ -29,15 +29,20 @@ is detected, Settings gives the path to the displaced file in a
 Windows** registration are unchanged. The same file protection applies
 when a failed registration change requires restoring the previous file.
 
-If **Start with Windows** fails, Settings tries to restore the previous
-file. A newer edit or a read-only file can prevent that rollback. In this
-case there may be no separate recovery copy.
+If **Start with Windows** fails after Settings writes the file, Settings
+tries to restore the previous version. A newer edit or a read-only file can
+prevent that rollback. There may be no separate recovery copy.
 
-After a late conflict or failed rollback, **Always confirm** can show the
-saved value while the agent still uses the previous value. Settings displays
-the difference even if you close and reopen the dialog. An unchanged
-**Apply** or **OK** reports the pending policy again. Changing only
-**Start with Windows** leaves that policy pending.
+A failed registration leaves the running signing policy unchanged. If
+another editor already saved your choice for **Always confirm**, that
+choice can remain in the file even when Settings skipped the write or
+restored the editor's version successfully.
+
+If a late conflict or registration failure interrupts a signing policy
+change, Settings shows any difference between the saved and running
+policies. The notice remains even if you close and reopen the dialog.
+An unchanged **Apply** or **OK** reports the pending policy again.
+Changing only **Start with Windows** leaves that policy pending.
 
 Compare `config.toml` with the recovery copy if one is shown. After
 multiple conflicts, the warning points to the most recently displaced
