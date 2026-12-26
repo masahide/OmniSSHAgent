@@ -88,8 +88,9 @@ func TestRejectsInvalidCopyData(t *testing.T) {
 }
 
 func TestStartReportsReadyConflictAndCancellation(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	component := New(agent.NewKeyring().(agent.ExtendedAgent), nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	component := newPrivatePageant(agent.NewKeyring().(agent.ExtendedAgent), nil)
 	done := make(chan error, 1)
 	go func() { done <- component.Start(ctx) }()
 	select {
@@ -100,34 +101,10 @@ func TestStartReportsReadyConflictAndCancellation(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("Pageant did not become ready")
 	}
-	className, _ := windows.UTF16PtrFromString(ClassName)
-	findWindow := windows.NewLazySystemDLL("user32.dll").NewProc("FindWindowW")
-	sendMessage := windows.NewLazySystemDLL("user32.dll").NewProc("SendMessageW")
-	window, _, _ := findWindow.Call(uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(className)))
-	if window == 0 {
-		t.Fatal("Pageant window not found")
+	result, response := sendListRequest(t, component.window(t))
+	if result != 1 || response != 12 {
+		t.Fatalf("WM_COPYDATA result=%d response=%d", result, response)
 	}
-	mappingName := fmt.Sprintf("PageantRequest%08x-live", os.Getpid())
-	mappingNamePtr, _ := windows.UTF16PtrFromString(mappingName)
-	mapping, err := windows.CreateFileMapping(windows.InvalidHandle, nil, windows.PAGE_READWRITE, 0, 8196, mappingNamePtr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	address, err := windows.MapViewOfFile(mapping, windows.FILE_MAP_WRITE, 0, 0, 8196)
-	if err != nil {
-		windows.CloseHandle(mapping)
-		t.Fatal(err)
-	}
-	memory := memoryAt(address, 8196)
-	copy(memory, []byte{0, 0, 0, 1, 11})
-	mappingNameBytes := append([]byte(mappingName), 0)
-	copyData := copyDataStruct{Data: copyDataID, Size: uint32(len(mappingNameBytes)), Pointer: uintptr(unsafe.Pointer(&mappingNameBytes[0]))}
-	result, _, _ := sendMessage.Call(window, wmCopyData, 0, uintptr(unsafe.Pointer(&copyData)))
-	if result != 1 || memory[4] != 12 {
-		t.Fatalf("WM_COPYDATA result=%d response=%d", result, memory[4])
-	}
-	_ = windows.UnmapViewOfFile(address)
-	_ = windows.CloseHandle(mapping)
 
 	conflict := New(agent.NewKeyring().(agent.ExtendedAgent), nil)
 	application := app.New(
