@@ -161,6 +161,58 @@ func TestSettingsConflictPreservesDraft(t *testing.T) {
 	}
 }
 
+// A blocked first read defers comparison. A failing validation on the next
+// attempt must leave the draft's baseline available for the eventual retry.
+func TestSettingsConflictInvalidRetry(t *testing.T) {
+	var registered bool
+	d, b := hiddenSettings(t, &registered)
+	setChecked(d.alwaysConfirm, true)
+	comboSelect(d.logLevel, 0)
+	editor := conflictBeforeSave(t, d, 2, func(latest *config.Config) {
+		latest.Backend.AlwaysConfirm = true
+		latest.Logging.Level = "bad-level"
+	})
+	release := blockConflictRefresh(t, d, editor)
+	submitSettings(t, d, idApply, mbIconError)
+	release()
+	setWindowText(d.confirmTimeout, "0s")
+	draft, original := d.values(), d.loaded
+	err := submitSettings(t, d, idOK, mbIconError)
+	if !strings.Contains(err.Error(), "backend.confirm_timeout") || d.values() != draft || d.loaded != original || editor.attempts != 2 || b.updates != 0 {
+		t.Fatalf("validation failure consumed the interrupted draft: %v", err)
+	}
+	setWindowText(d.confirmTimeout, original.ConfirmTimeout)
+	submitSettings(t, d, idOK, mbIconWarning)
+	if b.updates != 0 || d.tray.running.AlwaysConfirm || editor.attempts != 3 {
+		t.Fatal("correcting the draft activated the editor's choice or repeated a save")
+	}
+}
+
+// Acquire an exclusive handle only after the production comparison reports
+// the second conflict. The next explicit attempt can read the file again.
+func blockConflictRefresh(t *testing.T, d *settingsDialog, editor *settingsConflictEditor) func() {
+	t.Helper()
+	var reader *os.File
+	save := d.saveWithRollback
+	d.saveWithRollback = func(s config.Snapshot, cfg config.Config) (func() error, error) {
+		rollback, err := save(s, cfg)
+		if editor.attempts == 2 && errors.Is(err, config.ErrConfigChanged) {
+			reader = holdSettingsReader(t, d.tray.configPath, 0)
+		}
+		return rollback, err
+	}
+	return func() {
+		t.Helper()
+		d.saveWithRollback = save
+		if reader == nil {
+			t.Fatal("expected a second conflict before blocking the refresh")
+		}
+		if err := reader.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestSettingsConflictSavedPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
@@ -187,16 +239,9 @@ func TestSettingsConflictSavedPolicy(t *testing.T) {
 					latest.Backend.ConfirmTimeout = "0.5m"
 				}
 			})
-			var reader *os.File
+			var release func()
 			if tc.locked {
-				save := d.saveWithRollback
-				d.saveWithRollback = func(s config.Snapshot, cfg config.Config) (func() error, error) {
-					rollback, err := save(s, cfg)
-					if editor.attempts == 2 && errors.Is(err, config.ErrConfigChanged) {
-						reader = holdSettingsReader(t, path, 0)
-					}
-					return rollback, err
-				}
+				release = blockConflictRefresh(t, d, editor)
 			}
 			first := submitSettings(t, d, idOK, mbIconError)
 			if !errors.Is(first, config.ErrConfigChanged) || editor.attempts != 2 || d.values() != draft || b.updates != 0 {
@@ -206,9 +251,7 @@ func TestSettingsConflictSavedPolicy(t *testing.T) {
 				if !strings.Contains(first.Error(), "could not be verified") {
 					t.Fatal("missing verification warning")
 				}
-				if err := reader.Close(); err != nil {
-					t.Fatal(err)
-				}
+				release()
 			} else if !strings.Contains(first.Error(), "off in the running agent") {
 				t.Fatalf("unreported editor policy: %v", first)
 			}
@@ -224,6 +267,133 @@ func TestSettingsConflictSavedPolicy(t *testing.T) {
 			} else if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, editor.data) || editor.attempts != 2 || b.updates != 0 {
 				t.Fatal("unchanged retry rewrote the editor's policy")
 			}
+		})
+	}
+}
+
+func TestSettingsConflictLogRepair(t *testing.T) {
+	for _, running := range []bool{false, true} {
+		for _, tc := range []struct {
+			name, level   string
+			blocked       bool
+			unmatched     bool
+			editorRepairs bool
+		}{
+			{name: "valid", level: "info"},
+			{name: "invalid", level: "bad-level"},
+			{name: "valid blocked", level: "info", blocked: true},
+			{name: "invalid blocked", level: "bad-level", blocked: true},
+			{name: "editor repair", level: "bad-level", editorRepairs: true},
+			{name: "outstanding", level: "bad-level", unmatched: true},
+			{name: "outstanding blocked", level: "bad-level", unmatched: true, blocked: true},
+		} {
+			t.Run(fmt.Sprintf("running=%v/%s", running, tc.name), func(t *testing.T) {
+				var registered bool
+				d, b := hiddenSettings(t, &registered)
+				if running {
+					setChecked(d.alwaysConfirm, true)
+					submitSettings(t, d, idApply, 0)
+				}
+				before, updates := d.tray.running, b.updates
+				setChecked(d.alwaysConfirm, !running)
+				comboSelect(d.logLevel, 0)
+				draft := d.values()
+				editor := conflictBeforeSave(t, d, 2, func(latest *config.Config) {
+					if !tc.unmatched {
+						latest.Backend.AlwaysConfirm = !running
+					}
+					latest.Backend.AuditLog = true
+					latest.Logging.Level = tc.level
+				})
+				var release func()
+				if tc.blocked {
+					release = blockConflictRefresh(t, d, editor)
+				}
+				first := submitSettings(t, d, idApply, mbIconError)
+				if !errors.Is(first, config.ErrConfigChanged) || editor.attempts != 2 ||
+					d.values() != draft || d.tray.running != before || b.updates != updates {
+					t.Fatalf("unexpected state after conflict: %v", first)
+				}
+				if tc.blocked {
+					checkKeyGuard(t, d, errInvalidTarget)
+					release()
+				}
+				if tc.editorRepairs {
+					latest, err := config.Load(d.tray.configPath)
+					if err != nil {
+						t.Fatal(err)
+					}
+					latest.Logging.Level = "info"
+					saveEditedSettings(t, d.tray.configPath, latest)
+				}
+				err := d.applyChanges()
+				cfg, loadErr := config.Load(d.tray.configPath)
+				if loadErr != nil || cfg.Logging.Level != "debug" || cfg.Backend.AlwaysConfirm == running ||
+					!cfg.Backend.AuditLog || editor.attempts != 3 {
+					t.Fatalf("explicit retry lost an edit or repeated the save: %v", err)
+				}
+				if tc.unmatched {
+					before.AlwaysConfirm = !running
+					if err != nil || b.updates != updates+1 || d.tray.running != before || d.tray.policyPending {
+						t.Fatalf("outstanding confirmation edit was not applied once: %v", err)
+					}
+					checkKeyGuard(t, d, nil)
+					return
+				}
+				if b.updates != updates || d.tray.running != before {
+					t.Fatal("repairing the log level activated the editor's signing policy")
+				}
+				var pending *pendingPolicyWarning
+				if !errors.As(err, &pending) || !strings.Contains(err.Error(), "in config.toml") ||
+					!strings.Contains(windowText(d.backendNote), "in config.toml") {
+					t.Fatalf("missing policy difference after repair: %v", err)
+				}
+				checkKeyGuard(t, d, errSavedTarget)
+				submitSettings(t, d, idOK, mbIconWarning)
+				if editor.attempts != 3 || b.updates != updates {
+					t.Fatal("unchanged OK repeated a write or a policy update")
+				}
+			})
+		}
+	}
+}
+
+// An invalid duration needs repair, but must not hide a matching field.
+// Equivalent durations such as "60m" and "1h" count as the same edit.
+func TestSettingsConflictDurationRepair(t *testing.T) {
+	for _, tc := range []struct {
+		name, savedTimeout, savedLifetime string
+		wantTimeout, wantLifetime         time.Duration
+	}{
+		{"timeout", "bad", "60m", 30 * time.Second, 0},
+		{"lifetime", "0.5m", "bad", config.DefaultConfirmTimeout, time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var registered bool
+			d, b := hiddenSettings(t, &registered)
+			setChecked(d.alwaysConfirm, true)
+			setWindowText(d.confirmTimeout, "30s")
+			setWindowText(d.defaultLifetime, "1h")
+			editor := conflictBeforeSave(t, d, 2, func(latest *config.Config) {
+				latest.Backend.AlwaysConfirm = true
+				latest.Backend.ConfirmTimeout = tc.savedTimeout
+				latest.Backend.DefaultLifetime = tc.savedLifetime
+			})
+			first := submitSettings(t, d, idApply, mbIconError)
+			if !errors.Is(first, config.ErrConfigChanged) || b.updates != 0 {
+				t.Fatalf("unexpected conflict result: %v", first)
+			}
+			checkKeyGuard(t, d, errInvalidTarget)
+			submitSettings(t, d, idApply, mbIconWarning)
+			live := d.tray.running
+			if live.AlwaysConfirm || live.ConfirmTimeout != tc.wantTimeout || live.DefaultLifetime != tc.wantLifetime || b.updates != 1 || editor.attempts != 3 {
+				t.Fatal("repair changed more than the invalid field in the running policy")
+			}
+			saved := testRunningConfig(t, d.tray.configPath)
+			if !saved.AlwaysConfirm || saved.ConfirmTimeout != 30*time.Second || saved.DefaultLifetime != time.Hour {
+				t.Fatal("incorrect saved policy after repair")
+			}
+			checkKeyGuard(t, d, errSavedTarget)
 		})
 	}
 }

@@ -116,6 +116,34 @@ func Load(path string) (Config, error) {
 	return Decode(f)
 }
 
+// EffectiveConfirmTimeout resolves the embedded agent's confirmation timeout
+// independently of other settings. An empty value selects the default.
+func (b BackendConfig) EffectiveConfirmTimeout() (time.Duration, error) {
+	raw := strings.TrimSpace(b.ConfirmTimeout)
+	if raw == "" {
+		return DefaultConfirmTimeout, nil
+	}
+	timeout, err := time.ParseDuration(raw)
+	if err != nil || timeout <= 0 || timeout > MaxConfirmTimeout {
+		return 0, fmt.Errorf("backend.confirm_timeout must be a positive duration up to %s", MaxConfirmTimeout)
+	}
+	return timeout, nil
+}
+
+// EffectiveDefaultLifetime resolves the embedded key lifetime. An empty
+// value means that there is no default expiration.
+func (b BackendConfig) EffectiveDefaultLifetime() (time.Duration, error) {
+	raw := strings.TrimSpace(b.DefaultLifetime)
+	if raw == "" {
+		return 0, nil
+	}
+	lifetime, err := time.ParseDuration(raw)
+	if err != nil || lifetime <= 0 {
+		return 0, fmt.Errorf("backend.default_lifetime must be a positive duration")
+	}
+	return lifetime, nil
+}
+
 func Validate(cfg Config, configPath, logDirectory, userProfile string) (RuntimeConfig, error) {
 	if cfg.Version != SchemaVersion {
 		return RuntimeConfig{}, fmt.Errorf("unsupported version %d", cfg.Version)
@@ -145,19 +173,14 @@ func Validate(cfg Config, configPath, logDirectory, userProfile string) (Runtime
 		// The embedded backend always exposes the standard OpenSSH pipe and
 		// does not make outbound backend connections. External pipe fields are
 		// intentionally ignored so users can switch modes without erasing them.
-		if raw := strings.TrimSpace(cfg.Backend.ConfirmTimeout); raw != "" {
-			parsed, err := time.ParseDuration(raw)
-			if err != nil || parsed <= 0 || parsed > MaxConfirmTimeout {
-				return RuntimeConfig{}, fmt.Errorf("backend.confirm_timeout must be a positive duration up to %s", MaxConfirmTimeout)
-			}
-			confirmTimeout = parsed
+		var err error
+		confirmTimeout, err = cfg.Backend.EffectiveConfirmTimeout()
+		if err != nil {
+			return RuntimeConfig{}, err
 		}
-		if raw := strings.TrimSpace(cfg.Backend.DefaultLifetime); raw != "" {
-			parsed, err := time.ParseDuration(raw)
-			if err != nil || parsed <= 0 {
-				return RuntimeConfig{}, fmt.Errorf("backend.default_lifetime must be a positive duration")
-			}
-			defaultLifetime = parsed
+		defaultLifetime, err = cfg.Backend.EffectiveDefaultLifetime()
+		if err != nil {
+			return RuntimeConfig{}, err
 		}
 	case "":
 		fallthrough

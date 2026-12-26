@@ -652,12 +652,14 @@ func (d *settingsDialog) applyEdits(canRetry bool) error {
 	if err := v.checkBackendChange(snapshot.Config, d.loaded); err != nil {
 		return err
 	}
-	d.reconcileDraft(snapshot.Config)
-	cfg, edits := v.mergeInto(snapshot.Config, &d.loaded)
+	baseline := d.reconciledBaseline(snapshot.Config.Backend)
+	cfg, edits := v.mergeInto(snapshot.Config, &baseline)
 	rt, err := config.Validate(cfg, path, "", os.Getenv("USERPROFILE"))
 	if err != nil {
 		return err
 	}
+	// An invalid draft must not consume a deferred conflict comparison.
+	d.loaded, d.conflictDraft = baseline, nil
 	if v == d.loaded {
 		d.displaySettings(cfg, current, nil)
 		return nil
@@ -722,8 +724,8 @@ func (d *settingsDialog) reviewConflict(conflict error, v settingsValues, reques
 		d.tray.policyPending = true
 		d.conflictDraft = &policyDraft{values: v, target: requested}
 	}
-	if readErr == nil {
-		d.reconcileDraft(latest)
+	if readErr == nil && latest.Version == config.SchemaVersion {
+		d.loaded, d.conflictDraft = d.reconciledBaseline(latest.Backend), nil
 	}
 	d.policyNotice = d.tray.policyNotice(latest, readErr == nil)
 	d.updateBackendControls()
@@ -733,31 +735,25 @@ func (d *settingsDialog) reviewConflict(conflict error, v settingsValues, reques
 	return errors.Join(conflict, readErr)
 }
 
-// The editor may have saved some of the requested policy. Compare effective
-// values (e.g. "60m" and "1h") and advance only those controls' baselines.
-// If the file is unreadable, do this on the next successful read instead.
-func (d *settingsDialog) reconcileDraft(cfg config.Config) {
+// A draft can repair an invalid field such as the log level. Compare each
+// saved policy value independently so the repair cannot activate another
+// editor's choice. The full validation still runs before saving.
+func (d *settingsDialog) reconciledBaseline(saved config.BackendConfig) settingsValues {
+	baseline := d.loaded
 	draft := d.conflictDraft
-	if draft == nil {
-		return
-	}
-	saved, err := config.Validate(cfg, d.tray.configPath, "", os.Getenv("USERPROFILE"))
-	if err != nil {
-		return
-	}
-	d.conflictDraft = nil
-	if saved.BackendType != config.BackendEmbedded {
-		return
+	if draft == nil || saved.Type != config.BackendEmbedded {
+		return baseline
 	}
 	if saved.AlwaysConfirm == draft.target.AlwaysConfirm {
-		d.loaded.AlwaysConfirm = draft.values.AlwaysConfirm
+		baseline.AlwaysConfirm = draft.values.AlwaysConfirm
 	}
-	if saved.ConfirmTimeout == draft.target.ConfirmTimeout {
-		d.loaded.ConfirmTimeout = draft.values.ConfirmTimeout
+	if timeout, err := saved.EffectiveConfirmTimeout(); err == nil && timeout == draft.target.ConfirmTimeout {
+		baseline.ConfirmTimeout = draft.values.ConfirmTimeout
 	}
-	if saved.DefaultLifetime == draft.target.DefaultLifetime {
-		d.loaded.DefaultLifetime = draft.values.DefaultLifetime
+	if lifetime, err := saved.EffectiveDefaultLifetime(); err == nil && lifetime == draft.target.DefaultLifetime {
+		baseline.DefaultLifetime = draft.values.DefaultLifetime
 	}
+	return baseline
 }
 
 // Keep the last confirmed file as the fallback if refresh also fails.
