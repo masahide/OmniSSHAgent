@@ -25,6 +25,10 @@ const (
 // Verify the object and enforce the protected DACL through the same handle
 // before an append or rename, including on backups restored without ACLs.
 func openProtectedAuditFile(path string, mode auditFileMode) (*os.File, error) {
+	return openCheckedAuditFile(path, mode, verifyAuditProtection, nil)
+}
+
+func openCheckedAuditFile(path string, mode auditFileMode, verify func(windows.Handle, *windows.SID) error, expected os.FileInfo) (_ *os.File, err error) {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		return nil, fmt.Errorf("resolve current user SID: %w", err)
@@ -43,20 +47,28 @@ func openProtectedAuditFile(path string, mode auditFileMode) (*os.File, error) {
 	}
 	access := uint32(windows.FILE_READ_ATTRIBUTES | windows.WRITE_DAC | windows.READ_CONTROL | windows.SYNCHRONIZE)
 	disposition := uint32(windows.OPEN_ALWAYS)
-	if mode == rotateAudit {
+	share := uint32(windows.FILE_SHARE_READ)
+	switch mode {
+	case rotateAudit:
 		// A reader denying delete access must block the whole rotation.
 		access |= windows.DELETE
 		disposition = windows.OPEN_EXISTING
-	} else {
+	case createAudit:
+		// A provisional file is ours only if CREATE_NEW succeeds. Keep it
+		// exclusive so a failed rotation can remove it through this handle.
+		access |= windows.DELETE
+		disposition = windows.CREATE_NEW
+		share = 0
+	case appendAudit:
 		access |= windows.FILE_APPEND_DATA | windows.FILE_READ_DATA
-		if mode == createAudit {
-			disposition = windows.CREATE_NEW
+		if expected != nil {
+			disposition = windows.OPEN_EXISTING
 		}
 	}
 	handle, err := windows.CreateFile(
 		pathPtr,
 		access,
-		windows.FILE_SHARE_READ,
+		share,
 		sa,
 		disposition,
 		windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT,
@@ -65,18 +77,35 @@ func openProtectedAuditFile(path string, mode auditFileMode) (*os.File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open protected audit file: %w", err)
 	}
+	f := os.NewFile(uintptr(handle), path)
+	defer func() {
+		if err != nil {
+			if mode == createAudit {
+				err = errors.Join(err, discardNewAuditFile(f))
+			} else {
+				err = errors.Join(err, f.Close())
+			}
+		}
+	}()
 	// Verify the opened object before changing an existing file's permissions.
 	var info windows.ByHandleFileInformation
 	kind, err := windows.GetFileType(handle)
 	if err != nil || kind != windows.FILE_TYPE_DISK || windows.GetFileInformationByHandle(handle, &info) != nil ||
 		info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
 		info.NumberOfLinks != 1 {
-		_ = windows.CloseHandle(handle)
 		return nil, errors.New("audit destination must be a regular file with a single link")
 	}
 	if mode == rotateAudit && info.FileAttributes&windows.FILE_ATTRIBUTE_READONLY != 0 {
-		_ = windows.CloseHandle(handle)
 		return nil, errors.New("read-only audit file cannot be rotated")
+	}
+	if expected != nil {
+		opened, err := f.Stat()
+		if err != nil {
+			return nil, err
+		}
+		if !os.SameFile(expected, opened) || opened.Size() != 0 {
+			return nil, errors.New("new audit file changed before append")
+		}
 	}
 	if err := windows.SetSecurityInfo(
 		handle,
@@ -87,14 +116,12 @@ func openProtectedAuditFile(path string, mode auditFileMode) (*os.File, error) {
 		dacl,
 		nil,
 	); err != nil {
-		_ = windows.CloseHandle(handle)
 		return nil, fmt.Errorf("enforce audit file DACL: %w", err)
 	}
-	if err := verifyAuditProtection(handle, user.User.Sid); err != nil {
-		_ = windows.CloseHandle(handle)
+	if err := verify(handle, user.User.Sid); err != nil {
 		return nil, fmt.Errorf("verify audit file DACL: %w", err)
 	}
-	return os.NewFile(uintptr(handle), path), nil
+	return f, nil
 }
 
 func auditSecurityDescriptor(user *windows.SID) (*windows.SECURITY_DESCRIPTOR, *windows.ACL, error) {

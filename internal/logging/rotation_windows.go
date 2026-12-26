@@ -20,9 +20,30 @@ func auditPath(base string, index int) string {
 	return base + "." + strconv.Itoa(index)
 }
 
+type auditRotation struct {
+	create  func(string) (*os.File, error)
+	dispose func(*os.File) error
+}
+
+func createAuditFile(path string) (*os.File, error) {
+	return openProtectedAuditFile(path, createAudit)
+}
+
+func removeAuditFile(f *os.File) error {
+	remove := byte(1)
+	return windows.SetFileInformationByHandle(windows.Handle(f.Fd()), windows.FileDispositionInfo, &remove, 1)
+}
+
+// Release only the empty file created by this rotation. It must be closed
+// before renaming the previous active file back to its original name.
+func discardNewAuditFile(f *os.File) error {
+	err := removeAuditFile(f)
+	return errors.Join(err, f.Close())
+}
+
 // Hold delete access to all generations before the first rename. An existing
 // reader that disallows renames then blocks rotation without aging any file.
-func rotateAuditFiles(base string, backups int) (*os.File, error) {
+func (r auditRotation) rotate(base string, backups int) (*os.File, error) {
 	files := make([]*os.File, backups+1)
 	for i := range files {
 		f, err := openProtectedAuditFile(auditPath(base, i), rotateAudit)
@@ -61,18 +82,25 @@ func rotateAuditFiles(base string, backups int) (*os.File, error) {
 		}
 		moved = append(moved, f)
 	}
-	active, err := openProtectedAuditFile(base, createAudit)
+	active, err := r.create(base)
 	if err != nil {
 		return nil, undo(err)
 	}
+	created, err := active.Stat()
+	if err != nil {
+		return nil, undo(errors.Join(err, discardNewAuditFile(active)))
+	}
 	if oldest := files[backups]; oldest != nil {
-		remove := byte(1)
-		if err := windows.SetFileInformationByHandle(windows.Handle(oldest.Fd()), windows.FileDispositionInfo, &remove, 1); err != nil {
-			_ = active.Close()
-			return nil, fmt.Errorf("remove oldest audit generation: %w", err)
+		if err := r.dispose(oldest); err != nil {
+			return nil, undo(errors.Join(fmt.Errorf("remove oldest audit generation: %w", err), discardNewAuditFile(active)))
 		}
 	}
-	return active, nil
+	// A handle holding DELETE access would exclude ordinary readers. After
+	// commit, restore normal sharing and verify the new file's identity.
+	if err := active.Close(); err != nil {
+		return nil, err
+	}
+	return openCheckedAuditFile(base, appendAudit, verifyAuditProtection, created)
 }
 
 // FILE_RENAME_INFO has a variable-length UTF-16 name. Leaving the flags and
