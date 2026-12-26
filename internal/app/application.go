@@ -40,6 +40,7 @@ func (a *Application) Run(parent context.Context) {
 	a.cancel = cancel
 	var wg sync.WaitGroup
 	results := make(chan ComponentStatus, len(a.components))
+	started := make(chan struct{})
 	for _, component := range a.components {
 		component := component
 		wg.Add(1)
@@ -54,10 +55,12 @@ func (a *Application) Run(parent context.Context) {
 				}()
 				stopped <- component.Start(ctx)
 			}()
+			running := true
 			if ready, ok := component.(interfaces.ReadyComponent); ok {
 				select {
 				case err := <-ready.Ready():
-					results <- ComponentStatus{Name: component.Name(), Enabled: true, Running: err == nil, Error: err}
+					running = err == nil
+					results <- ComponentStatus{Name: component.Name(), Enabled: true, Running: running, Error: err}
 				case err := <-stopped:
 					results <- ComponentStatus{Name: component.Name(), Enabled: true, Error: err}
 					return
@@ -67,7 +70,12 @@ func (a *Application) Run(parent context.Context) {
 			} else {
 				results <- ComponentStatus{Name: component.Name(), Enabled: true, Running: true}
 			}
-			<-stopped
+			err := <-stopped
+			// Report the exit after the startup state, which would hide it.
+			<-started
+			if running && ctx.Err() == nil {
+				a.componentStopped(component.Name(), err)
+			}
 		}()
 	}
 	for range a.components {
@@ -78,7 +86,17 @@ func (a *Application) Run(parent context.Context) {
 		}
 	}
 	a.setState(Aggregate(nil, a.statuses))
+	close(started)
 	go func() { wg.Wait(); close(a.done) }()
+}
+
+// componentStopped reports a component that ended after startup without a
+// shutdown. The other components keep running.
+func (a *Application) componentStopped(name string, err error) {
+	if a.logger != nil {
+		a.logger.Error("component stopped unexpectedly", "component", name, "error", err)
+	}
+	a.setState(StateDegraded)
 }
 
 func (a *Application) SetConfigurationError() { a.setState(StateConfigurationError) }
