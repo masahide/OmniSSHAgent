@@ -51,6 +51,19 @@ func (e *InstalledError) Error() string {
 
 func (e *InstalledError) Unwrap() error { return e.Err }
 
+// PartialReplacementError means the replacement failed and the displaced
+// file could not be returned to its old name. The staged file was not installed.
+type PartialReplacementError struct {
+	RecoveryPath string
+	Err          error
+}
+
+func (e *PartialReplacementError) Error() string {
+	return fmt.Sprintf("replacement failed (%v). Check the recovery file at %s", e.Err, e.RecoveryPath)
+}
+
+func (e *PartialReplacementError) Unwrap() error { return e.Err }
+
 type replaceFunc func(path, staged, backup string) error
 
 // SaveWithRollback guards both the initial replacement and any later restore.
@@ -107,7 +120,7 @@ func replaceChecked(path, staged string, expected []byte, replace replaceFunc, c
 		if srcErr == nil && dstErr == nil && windows.MoveFile(src, dst) == nil {
 			return fmt.Errorf("replacement failed. The displaced configuration is back at %s: %w", path, err)
 		}
-		return fmt.Errorf("replacement failed (%w). Check the recovery file at %s", err, backup)
+		return &PartialReplacementError{RecoveryPath: backup, Err: err}
 	}
 	if err := discardUnchangedBackup(backup, expected); err != nil {
 		return &InstalledError{RecoveryPath: backup, Err: err}

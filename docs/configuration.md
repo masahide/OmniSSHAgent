@@ -51,6 +51,12 @@ copies too if they may contain changes you want to keep. The warning
 clears when the saved and running policies agree. To load the reviewed
 file, restart OmniSSHAgent. Restarting clears the embedded keyring.
 
+A replacement can fail after Windows has moved the previous file aside.
+Settings tries to put it back without overwriting a newer save. If a copy
+remains, subsequent signing policy warnings point to that copy even though
+the attempted replacement failed. When automatic restoration succeeds,
+the previous recovery path still applies.
+
 If you see a **Settings saved** warning, the changes have already been
 committed. Settings and the tray use the same last confirmed registration
 state if the new read fails. Reopen Settings to check the current values.

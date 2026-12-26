@@ -75,6 +75,7 @@ type settingsValues struct {
 
 type settingsDialog struct {
 	tray               *Tray
+	saveWithRollback   func(config.Snapshot, config.Config) (func() error, error)
 	m                  metrics
 	hwnd               uintptr
 	pageant            uintptr
@@ -205,6 +206,7 @@ func (t *Tray) openSettings() {
 var settingsDlg *settingsDialog
 
 func (d *settingsDialog) create(owner uintptr) error {
+	d.saveWithRollback = config.Snapshot.SaveWithRollback
 	m := d.m
 	width := m.s(492)
 	height := m.s(540)
@@ -597,6 +599,12 @@ func (d *settingsDialog) applyChanges() error {
 		err = d.applyOnce()
 	}
 	if d.policyNotice != "" {
+		// A failed save or rollback can leave a newer copy for review
+		// without installing its staged file. Automatic restoration does not.
+		var partial *config.PartialReplacementError
+		if errors.As(err, &partial) {
+			d.tray.policyRecovery = partial.RecoveryPath
+		}
 		var refreshed *settingsRefreshWarning
 		if errors.As(err, &refreshed) {
 			refreshed.message += "\n\n" + d.policyNotice + "\n\n" + d.tray.policyGuidance()
@@ -639,7 +647,7 @@ func (d *settingsDialog) applyOnce() error {
 
 	var rollback func() error
 	if cfg != snapshot.Config {
-		rollback, err = snapshot.SaveWithRollback(cfg)
+		rollback, err = d.saveWithRollback(snapshot, cfg)
 		if errors.Is(err, config.ErrConfigChanged) {
 			return err
 		}
