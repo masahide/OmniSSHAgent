@@ -370,7 +370,7 @@ func (d *settingsDialog) load() error {
 	if err != nil {
 		return fmt.Errorf("read Start with Windows: %w", err)
 	}
-	d.displaySettings(cfg, enabled)
+	d.displaySettings(cfg, enabled, nil)
 	return nil
 }
 
@@ -387,12 +387,12 @@ func (d *settingsDialog) refresh(cfg config.Config, enabled bool) error {
 	} else {
 		regErr = fmt.Errorf("read Start with Windows: %w", regErr)
 	}
-	d.displaySettings(cfg, enabled)
+	d.displaySettings(cfg, enabled, fileErr)
 	return errors.Join(fileErr, regErr)
 }
 
-func (d *settingsDialog) displaySettings(cfg config.Config, enabled bool) {
-	d.policyNotice = d.tray.policyNotice(cfg)
+func (d *settingsDialog) displaySettings(cfg config.Config, enabled bool, fileErr error) {
+	d.policyNotice = d.tray.policyNotice(cfg, fileErr == nil)
 	d.tray.setMenuCheck(menuPageant, cfg.Interfaces.Pageant.Enabled)
 	d.tray.setMenuCheck(menuCygwin, cfg.Interfaces.Cygwin.Enabled)
 	d.tray.setMenuCheck(menuAutoStart, enabled)
@@ -437,20 +437,33 @@ func (d *settingsDialog) displaySettings(cfg config.Config, enabled bool) {
 	d.loaded = d.values()
 }
 
-// Only an explicit policy edit starts a pending notice. While it remains
-// active, even a log-level edit can displace a newer version for review.
-func (t *Tray) markPolicyPending(edits policyEdits, installed *config.InstalledError) {
+// A failed save or registration can leave an editor's matching policy on
+// disk without ever applying it. Remember explicit edits before the refresh
+// adopts the latest file as the new baseline.
+func (d *settingsDialog) refreshAfterFailure(cfg config.Config, enabled bool, edits policyEdits, failure error) error {
 	if edits != (policyEdits{}) {
-		t.policyPending = true
+		d.tray.policyPending = true
 	}
-	if t.policyPending && installed != nil {
-		t.policyRecovery = installed.RecoveryPath
+	refreshErr := d.refresh(cfg, enabled)
+	if d.policyNotice != "" {
+		// Even a later, unrelated edit can displace a newer recovery copy.
+		// A successful automatic restoration leaves the previous path intact.
+		var installed *config.InstalledError
+		var partial *config.PartialReplacementError
+		switch {
+		case errors.As(failure, &installed):
+			d.tray.policyRecovery = installed.RecoveryPath
+		case errors.As(failure, &partial):
+			d.tray.policyRecovery = partial.RecoveryPath
+		}
+		failure = fmt.Errorf("%w\n\n%s", failure, d.policyNotice)
 	}
+	return errors.Join(failure, refreshErr)
 }
 
 // Compare the actual saved and running targets again on every refresh.
 // Changing unrelated controls must never activate a file-only edit.
-func (t *Tray) policyNotice(cfg config.Config) string {
+func (t *Tray) policyNotice(cfg config.Config, verified bool) string {
 	if !t.policyPending {
 		return ""
 	}
@@ -458,10 +471,16 @@ func (t *Tray) policyNotice(cfg config.Config) string {
 	running := t.running
 	t.mu.Unlock()
 	saved, err := config.Validate(cfg, t.configPath, "", os.Getenv("USERPROFILE"))
+	const unverified = "The saved signing policy could not be verified."
 	switch {
 	case err != nil:
-		return "The saved signing policy could not be verified."
+		return unverified
 	case sameKeyTarget(running, saved):
+		// The fallback can predate a concurrent save. Only a successful
+		// read can confirm agreement and clear the recovery path.
+		if !verified {
+			return unverified
+		}
 		t.policyPending = false
 		t.policyRecovery = ""
 		return ""
@@ -592,19 +611,8 @@ func (t *Tray) policyGuidance() string {
 }
 
 func (d *settingsDialog) applyChanges() error {
-	err := d.applyOnce()
-	// The file changed before installation. Merge and validate once more
-	// against the latest file. Never repeat a completed replacement.
-	if errors.Is(err, config.ErrConfigChanged) {
-		err = d.applyOnce()
-	}
+	err := d.applyEdits(true)
 	if d.policyNotice != "" {
-		// A failed save or rollback can leave a newer copy for review
-		// without installing its staged file. Automatic restoration does not.
-		var partial *config.PartialReplacementError
-		if errors.As(err, &partial) {
-			d.tray.policyRecovery = partial.RecoveryPath
-		}
 		var refreshed *settingsRefreshWarning
 		if errors.As(err, &refreshed) {
 			refreshed.message += "\n\n" + d.policyNotice + "\n\n" + d.tray.policyGuidance()
@@ -621,7 +629,7 @@ func (d *settingsDialog) applyChanges() error {
 	return err
 }
 
-func (d *settingsDialog) applyOnce() error {
+func (d *settingsDialog) applyEdits(canRetry bool) error {
 	v := d.values()
 	current, err := autoStartEnabled()
 	if err != nil {
@@ -641,45 +649,39 @@ func (d *settingsDialog) applyOnce() error {
 		return err
 	}
 	if v == d.loaded {
-		d.displaySettings(cfg, current)
+		d.displaySettings(cfg, current, nil)
 		return nil
 	}
 
 	var rollback func() error
 	if cfg != snapshot.Config {
 		rollback, err = d.saveWithRollback(snapshot, cfg)
-		if errors.Is(err, config.ErrConfigChanged) {
-			return err
-		}
-		var installed *config.InstalledError
-		if errors.As(err, &installed) {
-			d.tray.markPolicyPending(edits, installed)
-			// The staged file is the last confirmed version, even if a
-			// second read fails. Registration and live dispatch never ran.
-			refreshErr := d.refresh(cfg, current)
-			return errors.Join(fmt.Errorf("%w\n\nThe running agent's signing policy is unchanged. Start with Windows was not changed. "+
-				"Compare config.toml with the recovery copy before continuing.", err), refreshErr)
+		// Retry a pre-installation conflict once, before refreshing the
+		// controls. A second conflict is a failed save like any other.
+		if canRetry && errors.Is(err, config.ErrConfigChanged) {
+			return d.applyEdits(false)
 		}
 		if err != nil {
-			return errors.Join(err, d.refresh(snapshot.Config, current))
+			fallback := snapshot.Config
+			var installed *config.InstalledError
+			if errors.As(err, &installed) {
+				// Windows installed the staged file before the conflict.
+				fallback = cfg
+				err = fmt.Errorf("%w\n\nThe running agent's signing policy is unchanged. Start with Windows was not changed. "+
+					"Compare config.toml with the recovery copy before continuing.", err)
+			}
+			return d.refreshAfterFailure(fallback, current, edits, err)
 		}
 	}
 	// Preserve external registration changes on unrelated edits.
 	changeRegistration := v.AutoStart != d.loaded.AutoStart && v.AutoStart != current
 	if changeRegistration {
 		if err := setAutoStartEnabled(v.AutoStart); err != nil {
-			// The editor may already have saved the requested policy. Even
-			// a successful rollback can restore that value without applying it.
-			d.tray.markPolicyPending(edits, nil)
-			restored, failure := d.tray.registrationFailure(err, rollback, edits)
+			restored, failure := registrationFailure(err, rollback)
 			if restored {
 				cfg = snapshot.Config
 			}
-			refreshErr := d.refresh(cfg, current)
-			if d.policyNotice != "" {
-				failure = fmt.Errorf("%w\n\n%s", failure, d.policyNotice)
-			}
-			return errors.Join(failure, refreshErr)
+			return d.refreshAfterFailure(cfg, current, edits, failure)
 		}
 		current = v.AutoStart
 	}
@@ -694,14 +696,13 @@ func (d *settingsDialog) applyOnce() error {
 }
 
 // Keep the last confirmed file as the fallback if refresh also fails.
-func (t *Tray) registrationFailure(err error, rollback func() error, edits policyEdits) (restored bool, failure error) {
+func registrationFailure(err error, rollback func() error) (restored bool, failure error) {
 	if rollback == nil {
 		return false, fmt.Errorf("Start with Windows could not be changed: %w", err)
 	}
 	if restoreErr := rollback(); restoreErr != nil {
 		var installed *config.InstalledError
 		restored = errors.As(restoreErr, &installed)
-		t.markPolicyPending(edits, installed)
 		return restored, fmt.Errorf("Start with Windows could not be changed (%w).\n\n"+
 			"The new config.toml was saved, but rollback reported a problem (%w).\n\n"+
 			"The running agent still uses its previous settings. Check the file before retrying.", err, restoreErr)

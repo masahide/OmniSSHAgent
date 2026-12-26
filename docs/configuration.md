@@ -33,16 +33,16 @@ If **Start with Windows** fails after Settings writes the file, Settings
 tries to restore the previous version. A newer edit or a read-only file can
 prevent that rollback. There may be no separate recovery copy.
 
-A failed registration leaves the running signing policy unchanged. If
-another editor already saved your choice for **Always confirm**, that
-choice can remain in the file even when Settings skipped the write or
-restored the editor's version successfully.
+A failed save or registration leaves the running signing policy unchanged.
+If another editor already saved your choice for **Always confirm**, the
+checkbox can still show that choice even when Settings could not write
+the file, skipped the write or restored the editor's version.
 
-If a late conflict or registration failure interrupts a signing policy
-change, Settings shows any difference between the saved and running
-policies. The notice remains even if you close and reopen the dialog.
-An unchanged **Apply** or **OK** reports the pending policy again.
-Changing only **Start with Windows** leaves that policy pending.
+When a signing policy edit fails, Settings reports any difference between
+the saved and running policies in the error and in the dialog. The notice
+remains when you reopen Settings or submit an unchanged **Apply** or **OK**.
+Changing only the log level or **Start with Windows** leaves the policy
+pending.
 
 Compare `config.toml` with the recovery copy if one is shown. After
 multiple conflicts, the warning points to the most recently displaced
