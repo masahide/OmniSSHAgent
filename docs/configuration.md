@@ -199,6 +199,12 @@ Skipped entries are not replayed. After an interrupted write, the next event
 starts on a new line. An incomplete earlier line may still need to be
 skipped by the reader.
 
+On a normal exit, OmniSSHAgent makes one last attempt to complete a pending
+rotation. If the viewer has closed, the agent verifies the new log before
+retiring the oldest backup. If rotation is still blocked, the agent records
+a shutdown error and leaves the staged backup intact. Follow the recovery
+steps below before restarting.
+
 When restoring logs, quit OmniSSHAgent first. Restore the files with their
 original permissions if possible. For a contents-only restore, keep the files
 in a directory accessible only to you and `SYSTEM`. Use regular files named
