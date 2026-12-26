@@ -14,12 +14,22 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// openProtectedAuditFile opens or creates path for append-only writes with an
-// explicit protected DACL granting full access only to SYSTEM and the current
-// Windows user. It also enforces the DACL directly on the opened file handle so
-// pre-existing files are hardened atomically by handle before any write occurs.
-func openProtectedAuditFile(path string) (*os.File, error) {
-	sd, dacl, err := auditSecurityDescriptor()
+type auditFileMode int
+
+const (
+	appendAudit auditFileMode = iota
+	rotateAudit
+	createAudit
+)
+
+// Verify the object and enforce the protected DACL through the same handle
+// before an append or rename, including on backups restored without ACLs.
+func openProtectedAuditFile(path string, mode auditFileMode) (*os.File, error) {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return nil, fmt.Errorf("resolve current user SID: %w", err)
+	}
+	sd, dacl, err := auditSecurityDescriptor(user.User.Sid)
 	if err != nil {
 		return nil, err
 	}
@@ -31,20 +41,29 @@ func openProtectedAuditFile(path string) (*os.File, error) {
 		Length:             uint32(unsafe.Sizeof(windows.SecurityAttributes{})),
 		SecurityDescriptor: sd,
 	}
-	// Allow readers and rotation, but keep a single writer for size accounting.
-	access := uint32(windows.FILE_APPEND_DATA | windows.FILE_READ_DATA | windows.FILE_READ_ATTRIBUTES | windows.WRITE_DAC | windows.READ_CONTROL | windows.SYNCHRONIZE)
-	share := uint32(windows.FILE_SHARE_READ | windows.FILE_SHARE_DELETE)
+	access := uint32(windows.FILE_READ_ATTRIBUTES | windows.WRITE_DAC | windows.READ_CONTROL | windows.SYNCHRONIZE)
+	disposition := uint32(windows.OPEN_ALWAYS)
+	if mode == rotateAudit {
+		// A reader denying delete access must block the whole rotation.
+		access |= windows.DELETE
+		disposition = windows.OPEN_EXISTING
+	} else {
+		access |= windows.FILE_APPEND_DATA | windows.FILE_READ_DATA
+		if mode == createAudit {
+			disposition = windows.CREATE_NEW
+		}
+	}
 	handle, err := windows.CreateFile(
 		pathPtr,
 		access,
-		share,
+		windows.FILE_SHARE_READ,
 		sa,
-		windows.OPEN_ALWAYS,
+		disposition,
 		windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT,
 		0,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("create protected audit file: %w", err)
+		return nil, fmt.Errorf("open protected audit file: %w", err)
 	}
 	// Verify the opened object before changing an existing file's permissions.
 	var info windows.ByHandleFileInformation
@@ -54,6 +73,10 @@ func openProtectedAuditFile(path string) (*os.File, error) {
 		info.NumberOfLinks != 1 {
 		_ = windows.CloseHandle(handle)
 		return nil, errors.New("audit destination must be a regular file with a single link")
+	}
+	if mode == rotateAudit && info.FileAttributes&windows.FILE_ATTRIBUTE_READONLY != 0 {
+		_ = windows.CloseHandle(handle)
+		return nil, errors.New("read-only audit file cannot be rotated")
 	}
 	if err := windows.SetSecurityInfo(
 		handle,
@@ -67,18 +90,18 @@ func openProtectedAuditFile(path string) (*os.File, error) {
 		_ = windows.CloseHandle(handle)
 		return nil, fmt.Errorf("enforce audit file DACL: %w", err)
 	}
+	if err := verifyAuditProtection(handle, user.User.Sid); err != nil {
+		_ = windows.CloseHandle(handle)
+		return nil, fmt.Errorf("verify audit file DACL: %w", err)
+	}
 	return os.NewFile(uintptr(handle), path), nil
 }
 
-func auditSecurityDescriptor() (*windows.SECURITY_DESCRIPTOR, *windows.ACL, error) {
-	user, err := windows.GetCurrentProcessToken().GetTokenUser()
-	if err != nil {
-		return nil, nil, fmt.Errorf("resolve current user SID: %w", err)
-	}
-	if user.User.Sid == nil {
+func auditSecurityDescriptor(user *windows.SID) (*windows.SECURITY_DESCRIPTOR, *windows.ACL, error) {
+	if user == nil {
 		return nil, nil, errors.New("token has no user SID")
 	}
-	sddl := "D:P(A;;GA;;;SY)(A;;GA;;;" + user.User.Sid.String() + ")"
+	sddl := "D:P(A;;FA;;;SY)(A;;FA;;;" + user.String() + ")"
 	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
 		return nil, nil, fmt.Errorf("build audit security descriptor: %w", err)
@@ -91,4 +114,43 @@ func auditSecurityDescriptor() (*windows.SECURITY_DESCRIPTOR, *windows.ACL, erro
 		return nil, nil, errors.New("missing audit DACL")
 	}
 	return sd, dacl, nil
+}
+
+// Check the effective entries on the opened object. Security descriptor
+// strings can abbreviate SIDs differently on different Windows accounts.
+func verifyAuditProtection(handle windows.Handle, user *windows.SID) error {
+	sd, err := windows.GetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return err
+	}
+	control, _, err := sd.Control()
+	if err != nil || control&windows.SE_DACL_PROTECTED == 0 {
+		return errors.New("audit file DACL is not protected")
+	}
+	acl, _, err := sd.DACL()
+	if err != nil || acl == nil || acl.AceCount != 2 {
+		return errors.New("unexpected audit file access list")
+	}
+	var system, current bool
+	for i := range uint32(acl.AceCount) {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		if err := windows.GetAce(acl, i, &ace); err != nil {
+			return err
+		}
+		const fileAllAccess = 0x1f01ff
+		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE || ace.Header.AceFlags != 0 || ace.Mask != fileAllAccess {
+			return errors.New("unexpected audit file permissions")
+		}
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		isSystem, isCurrent := sid.IsWellKnown(windows.WinLocalSystemSid), sid.Equals(user)
+		if !isSystem && !isCurrent {
+			return errors.New("unexpected audit file principal")
+		}
+		system = system || isSystem
+		current = current || isCurrent
+	}
+	if !system || !current {
+		return errors.New("unexpected audit file principals")
+	}
+	return nil
 }

@@ -1,0 +1,195 @@
+//go:build windows
+
+package logging
+
+import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/masahide/OmniSSHAgent/internal/backend"
+	"golang.org/x/sys/windows"
+)
+
+// One synthetic entry fits in a generation, two do not.
+const oneRecordLimit = 192
+
+func generationPath(base string, n int) string {
+	if n == 0 {
+		return base
+	}
+	return base + "." + strconv.Itoa(n)
+}
+
+func checkGenerations(t *testing.T, base string, newest int) {
+	t.Helper()
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 4 {
+		path := generationPath(base, i)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var event backend.AuditEvent
+		if len(raw) > oneRecordLimit || json.Unmarshal(raw, &event) != nil || int(event.CallerPID) != newest-i {
+			t.Fatalf("generation %d contains the wrong record or exceeds its limit", i)
+		}
+		checkAuditAccess(t, path, user.User.Sid)
+	}
+}
+
+func TestAuditRotationBlockedReader(t *testing.T) {
+	for i := range 4 {
+		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			var warnings bytes.Buffer
+			log := NewAuditLoggerWithLimits(t.TempDir(), true, oneRecordLimit, 3, slog.New(slog.NewTextHandler(&warnings, nil)))
+			defer log.Close()
+			for id := 1; id <= 4; id++ {
+				log.LogAudit(numberedEvent(id))
+			}
+			checkGenerations(t, log.Path(), 4)
+			reader, err := os.Open(generationPath(log.Path(), i))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reader.Close()
+			for range 3 {
+				log.LogAudit(numberedEvent(5))
+				checkGenerations(t, log.Path(), 4)
+			}
+			if strings.Count(warnings.String(), "audit logging unavailable") != 1 || strings.Contains(warnings.String(), "private-marker") {
+				t.Fatal("expected one generic warning")
+			}
+			if err := reader.Close(); err != nil {
+				t.Fatal(err)
+			}
+			log.LogAudit(numberedEvent(5))
+			checkGenerations(t, log.Path(), 5)
+		})
+	}
+}
+
+func TestAuditRotationProtectsRestoredFiles(t *testing.T) {
+	log := NewAuditLoggerWithLimits(t.TempDir(), true, oneRecordLimit, 3, nil)
+	defer log.Close()
+	// A contents-only restore creates fresh files with inherited access lists.
+	for i := range 3 {
+		raw, err := json.Marshal(numberedEvent(3 - i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(generationPath(log.Path(), i), append(raw, '\n'), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	log.LogAudit(numberedEvent(4))
+	checkGenerations(t, log.Path(), 4)
+}
+
+func TestAuditRotationRejectsLinkedBackup(t *testing.T) {
+	dir := t.TempDir()
+	var warnings bytes.Buffer
+	log := NewAuditLoggerWithLimits(dir, true, oneRecordLimit, 3, slog.New(slog.NewTextHandler(&warnings, nil)))
+	defer log.Close()
+	log.LogAudit(numberedEvent(1))
+	unrelated := filepath.Join(dir, "unrelated")
+	const sentinel = "unrelated file contents"
+	if err := os.WriteFile(unrelated, []byte(sentinel), 0600); err != nil {
+		t.Fatal(err)
+	}
+	linked := generationPath(log.Path(), 1)
+	if err := os.Link(unrelated, linked); err != nil {
+		t.Fatal(err)
+	}
+	access := func() string {
+		sd, err := windows.GetNamedSecurityInfo(unrelated, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sd.String()
+	}
+	before := access()
+	for range 2 {
+		log.LogAudit(numberedEvent(2))
+	}
+	raw, err := os.ReadFile(linked)
+	if err != nil || string(raw) != sentinel || access() != before {
+		t.Fatal("linked backup was moved, modified, or had its permissions changed")
+	}
+	if strings.Count(warnings.String(), "audit logging unavailable") != 1 || strings.Contains(warnings.String(), sentinel) {
+		t.Fatal("expected one generic warning for linked backup")
+	}
+}
+
+func TestAuditRotationPreservesUnexpectedFiles(t *testing.T) {
+	for _, problem := range []string{"read-only backup", "occupied staging path"} {
+		t.Run(problem, func(t *testing.T) {
+			var warnings bytes.Buffer
+			log := NewAuditLoggerWithLimits(t.TempDir(), true, oneRecordLimit, 3, slog.New(slog.NewTextHandler(&warnings, nil)))
+			defer log.Close()
+			for id := 1; id <= 4; id++ {
+				log.LogAudit(numberedEvent(id))
+			}
+			path := generationPath(log.Path(), 2)
+			const marker = "unrelated contents"
+			if problem == "read-only backup" {
+				if err := os.Chmod(path, 0400); err != nil {
+					t.Fatal(err)
+				}
+				defer os.Chmod(path, 0600)
+			} else {
+				path = log.Path() + ".rotating"
+				if err := os.WriteFile(path, []byte(marker), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 2 {
+				log.LogAudit(numberedEvent(5))
+				checkGenerations(t, log.Path(), 4)
+			}
+			if strings.Count(warnings.String(), "audit logging unavailable") != 1 || strings.Contains(warnings.String(), marker) {
+				t.Fatal("expected one generic rotation warning")
+			}
+			if problem == "read-only backup" {
+				if err := os.Chmod(path, 0600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				data, err := os.ReadFile(path)
+				if err != nil || string(data) != marker {
+					t.Fatal("existing file was replaced")
+				}
+				if err := os.Rename(path, path+".saved"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			log.LogAudit(numberedEvent(5))
+			checkGenerations(t, log.Path(), 5)
+		})
+	}
+}
+
+func TestAuditRotationWithoutBackups(t *testing.T) {
+	dir := t.TempDir()
+	log := NewAuditLoggerWithLimits(dir, true, oneRecordLimit, 0, nil)
+	defer log.Close()
+	log.LogAudit(numberedEvent(1))
+	log.LogAudit(numberedEvent(2))
+	raw, err := os.ReadFile(log.Path())
+	var entry backend.AuditEvent
+	if err != nil || json.Unmarshal(raw, &entry) != nil || entry.CallerPID != 2 {
+		t.Fatalf("expected only the new record: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatal("unexpected backup or staging file")
+	}
+}

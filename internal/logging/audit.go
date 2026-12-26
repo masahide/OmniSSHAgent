@@ -8,7 +8,6 @@ package logging
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -150,7 +149,7 @@ func (a *AuditLogger) ensureOpenLocked() error {
 	if err := os.MkdirAll(a.dir, 0700); err != nil {
 		return err
 	}
-	f, err := openProtectedAuditFile(a.Path())
+	f, err := openProtectedAuditFile(a.Path(), appendAudit)
 	if err != nil {
 		return err
 	}
@@ -178,42 +177,12 @@ func (a *AuditLogger) rotateLocked() error {
 	if err := a.closeFileLocked(); err != nil {
 		return err
 	}
-	base := a.Path()
-	if a.maxBackups == 0 {
-		if err := os.Remove(base); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return a.ensureOpenLocked()
-	}
-	// os.Remove can delete an empty directory. Check the whole backup chain
-	// before removing the oldest file or moving any existing backups.
-	for i := 1; i <= a.maxBackups; i++ {
-		info, err := os.Lstat(fmt.Sprintf("%s.%d", base, i))
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			return errors.New("audit backup must be a regular file")
-		}
-	}
-	oldest := fmt.Sprintf("%s.%d", base, a.maxBackups)
-	if err := os.Remove(oldest); err != nil && !errors.Is(err, os.ErrNotExist) {
+	f, err := rotateAuditFiles(a.Path(), a.maxBackups)
+	if err != nil {
 		return err
 	}
-	for i := a.maxBackups - 1; i >= 1; i-- {
-		src := fmt.Sprintf("%s.%d", base, i)
-		dst := fmt.Sprintf("%s.%d", base, i+1)
-		if err := os.Rename(src, dst); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-	if err := os.Rename(base, fmt.Sprintf("%s.1", base)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return a.ensureOpenLocked()
+	a.file = f
+	return nil
 }
 
 func (a *AuditLogger) reportErrorLocked(op string, err error) {
