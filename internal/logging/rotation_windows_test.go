@@ -53,7 +53,7 @@ func checkGenerationIDs(t *testing.T, base string, ids ...int) {
 }
 
 func TestAuditRotationRecoversFromOneTimeFailure(t *testing.T) {
-	for _, step := range []string{"before creation", "verify new file", "dispose oldest"} {
+	for _, step := range []string{"before creation", "verify new file", "verify reopened file", "dispose oldest"} {
 		t.Run(step, func(t *testing.T) {
 			var warnings bytes.Buffer
 			dir := t.TempDir()
@@ -73,17 +73,22 @@ func TestAuditRotationRecoversFromOneTimeFailure(t *testing.T) {
 				log.rotation = normal
 				return errors.New("temporary failure")
 			}
+			verifyThenFail := func(h windows.Handle, user *windows.SID) error {
+				if err := verifyAuditProtection(h, user); err != nil {
+					return err
+				}
+				return failOnce()
+			}
 			switch step {
 			case "before creation":
 				log.rotation.create = func(string) (*os.File, error) { return nil, failOnce() }
 			case "verify new file":
 				log.rotation.create = func(path string) (*os.File, error) {
-					return openCheckedAuditFile(path, createAudit, func(h windows.Handle, user *windows.SID) error {
-						if err := verifyAuditProtection(h, user); err != nil {
-							return err
-						}
-						return failOnce()
-					}, nil)
+					return openCheckedAuditFile(path, createAudit, verifyThenFail, nil)
+				}
+			case "verify reopened file":
+				log.rotation.reopen = func(path string, created os.FileInfo) (*os.File, error) {
+					return openCheckedAuditFile(path, appendAudit, verifyThenFail, created)
 				}
 			case "dispose oldest":
 				log.rotation.dispose = func(*os.File) error { return failOnce() }
@@ -117,41 +122,136 @@ func TestAuditRotationRecoversFromOneTimeFailure(t *testing.T) {
 func TestAuditRotationRejectsChangedActiveOnReopen(t *testing.T) {
 	for _, change := range []string{"replaced", "written"} {
 		t.Run(change, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), AuditFileName)
-			f, err := createAuditFile(path)
-			if err != nil {
-				t.Fatal(err)
+			var warnings bytes.Buffer
+			dir := t.TempDir()
+			log := NewAuditLoggerWithLimits(dir, true, oneRecordLimit, 3, slog.New(slog.NewTextHandler(&warnings, nil)))
+			defer log.Close()
+			for id := 1; id <= 4; id++ {
+				log.LogAudit(numberedEvent(id))
 			}
-			created, err := f.Stat()
-			if closeErr := f.Close(); err != nil || closeErr != nil {
-				t.Fatalf("stat or close failed: %v, %v", err, closeErr)
-			}
-			// Simulate a change while restoring ordinary reader sharing.
+			checkGenerations(t, log.Path(), 4)
+			path := log.Path()
 			data := []byte("unrelated contents")
-			if change == "replaced" {
-				if err := os.Rename(path, path+".saved"); err != nil {
+			access := func() string {
+				t.Helper()
+				sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+				if err != nil {
 					t.Fatal(err)
 				}
-				data = nil
+				return sd.String()
 			}
-			if err := os.WriteFile(path, data, 0600); err != nil {
+			var before string
+			var rejected os.FileInfo
+			log.rotation.reopen = func(path string, created os.FileInfo) (*os.File, error) {
+				log.rotation.reopen = reopenAuditFile
+				if change == "replaced" {
+					if err := os.Rename(path, path+".saved"); err != nil {
+						t.Fatal(err)
+					}
+					data = nil
+				}
+				if err := os.WriteFile(path, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				before = access()
+				// File.Stat captures the ID now. A path-based Stat can
+				// defer looking it up until SameFile runs after the retry.
+				f, err := os.Open(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rejected, err = f.Stat()
+				if closeErr := f.Close(); err != nil || closeErr != nil {
+					t.Fatalf("stat or close failed: %v, %v", err, closeErr)
+				}
+				return reopenAuditFile(path, created)
+			}
+			for id := 5; id <= 7; id++ {
+				log.LogAudit(numberedEvent(id))
+				info, err := os.Stat(path)
+				if err != nil || rejected == nil || !os.SameFile(rejected, info) {
+					t.Fatalf("event %d removed or replaced the unexpected file", id)
+				}
+				if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, data) || access() != before {
+					t.Fatalf("event %d changed the contents or permissions of the unexpected file", id)
+				}
+			}
+			if strings.Count(warnings.String(), "audit logging unavailable") != 1 || strings.Contains(warnings.String(), "private-marker") {
+				t.Fatal("expected a single warning without event metadata")
+			}
+			// Only the original, empty file can resume the interrupted rotation.
+			if change == "replaced" {
+				if err := os.Rename(path, path+".unrelated"); err != nil {
+					t.Fatal(err)
+				}
+				log.LogAudit(numberedEvent(8))
+				if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("created a different file while waiting for the original")
+				}
+				if err := os.Rename(path+".saved", path); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Truncate(path, 0); err != nil {
 				t.Fatal(err)
 			}
-			before, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+			reader, err := os.Open(path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			opened, err := openCheckedAuditFile(path, appendAudit, verifyAuditProtection, created)
-			if err == nil {
-				opened.Close()
-				t.Fatal("accepted a changed active file")
+			defer reader.Close()
+			log.LogAudit(numberedEvent(9))
+			checkGenerationIDs(t, path, 9, 4, 3, 2)
+			if err := reader.Close(); err != nil {
+				t.Fatal(err)
 			}
-			after, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
-			if err != nil || before.String() != after.String() {
-				t.Fatal("changed permissions of an unexpected file")
+			log.LogAudit(numberedEvent(10))
+			checkGenerationIDs(t, path, 10, 9, 4, 3)
+			if _, err := os.Lstat(path + ".rotating"); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("staging file remained after recovery")
 			}
-			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, data) {
-				t.Fatal("lost unexpected contents")
+		})
+	}
+}
+
+func TestAuditRotationOccupiedBeforeCreation(t *testing.T) {
+	for _, resume := range []bool{true, false} {
+		t.Run("resume="+strconv.FormatBool(resume), func(t *testing.T) {
+			log := NewAuditLoggerWithLimits(t.TempDir(), true, oneRecordLimit, 3, nil)
+			defer log.Close()
+			for id := 1; id <= 4; id++ {
+				log.LogAudit(numberedEvent(id))
+			}
+			path := log.Path()
+			const marker = "unrelated contents"
+			log.rotation.create = func(path string) (*os.File, error) {
+				log.rotation.create = createAuditFile
+				if err := os.WriteFile(path, []byte(marker), 0600); err != nil {
+					t.Fatal(err)
+				}
+				return createAuditFile(path)
+			}
+			for id := 5; id <= 7; id++ {
+				log.LogAudit(numberedEvent(id))
+				if got, err := os.ReadFile(path); err != nil || string(got) != marker {
+					t.Fatalf("event %d changed a file that blocked creation", id)
+				}
+			}
+			if resume {
+				if err := os.Rename(path, path+".unrelated"); err != nil {
+					t.Fatal(err)
+				}
+				log.LogAudit(numberedEvent(8))
+				checkGenerationIDs(t, path, 8, 4, 3, 2)
+				return
+			}
+
+			// Closing a paused logger must release the staged file intact.
+			if err := log.Close(); err != nil {
+				t.Fatal(err)
+			}
+			checkGenerationIDs(t, path+".rotating", 1)
+			if err := os.Rename(path+".rotating", path+".saved"); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
