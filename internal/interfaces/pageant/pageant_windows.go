@@ -27,7 +27,7 @@ const (
 	MaxMessageLen    = 256 * 1024
 	wmCopyData       = 0x004A
 	wmDestroy        = 0x0002
-	wmQuit           = 0x0012
+	wmStopPageant    = 0x8001 // Private thread message (WM_APP + 1).
 	wsPopup          = 0x80000000
 	wsExTransparent  = 0x00000020
 	wsExToolWindow   = 0x00000080
@@ -44,6 +44,7 @@ var (
 	procMapViewOfFile         = kernel32.NewProc("MapViewOfFile")
 	procUnmapViewOfFile       = kernel32.NewProc("UnmapViewOfFile")
 	procRegisterClass         = user32.NewProc("RegisterClassExW")
+	procUnregisterClass       = user32.NewProc("UnregisterClassW")
 	procCreateWindow          = user32.NewProc("CreateWindowExW")
 	procFindWindow            = user32.NewProc("FindWindowW")
 	procDestroyWindow         = user32.NewProc("DestroyWindow")
@@ -107,6 +108,10 @@ type Component struct {
 	logger    *slog.Logger
 	ready     chan error
 	readyOnce sync.Once
+
+	// Only the locked window thread and its callback access these fields.
+	window   uintptr
+	stopLoop func()
 }
 
 func New(b backend.Backend, logger *slog.Logger) *Component {
@@ -116,7 +121,11 @@ func (c *Component) Name() string          { return "pageant" }
 func (c *Component) Ready() <-chan error   { return c.ready }
 func (c *Component) reportReady(err error) { c.readyOnce.Do(func() { c.ready <- err }) }
 
-func (c *Component) Start(ctx context.Context) (resultErr error) {
+func (c *Component) Start(ctx context.Context) error {
+	return c.start(ctx, ClassName)
+}
+
+func (c *Component) start(ctx context.Context, className string) (resultErr error) {
 	defer func() {
 		if resultErr != nil {
 			c.reportReady(resultErr)
@@ -137,7 +146,10 @@ func (c *Component) Start(ctx context.Context) (resultErr error) {
 	if instance == 0 {
 		return fmt.Errorf("GetModuleHandleW: %w", windowsError(callErr))
 	}
-	class, _ := windows.UTF16PtrFromString(ClassName)
+	class, err := windows.UTF16PtrFromString(className)
+	if err != nil {
+		return err
+	}
 	if existing, _, _ := procFindWindow.Call(
 		uintptr(unsafe.Pointer(class)),
 		uintptr(unsafe.Pointer(class)),
@@ -149,6 +161,7 @@ func (c *Component) Start(ctx context.Context) (resultErr error) {
 	if atom == 0 {
 		return fmt.Errorf("Pageant window class conflict: %w", windowsError(callErr))
 	}
+	defer func() { procUnregisterClass.Call(uintptr(unsafe.Pointer(class)), instance) }()
 	window, _, callErr := procCreateWindow.Call(
 		wsExTransparent|wsExToolWindow|wsExTopmost|wsExNoActivate,
 		uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(class)), wsPopup,
@@ -157,19 +170,25 @@ func (c *Component) Start(ctx context.Context) (resultErr error) {
 	if window == 0 {
 		return fmt.Errorf("create Pageant window: %w", windowsError(callErr))
 	}
-	defer procDestroyWindow.Call(window)
-	c.reportReady(nil)
-
 	threadID := windows.GetCurrentThreadId()
-	stop := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			procPostThreadMessage.Call(uintptr(threadID), wmQuit, 0, 0)
-		case <-stop:
+	// A sent WM_CLOSE can destroy the window inside GetMessage. Wake the
+	// loop exactly once, even if shutdown and window loss happen together.
+	wake := sync.OnceFunc(func() {
+		procPostThreadMessage.Call(uintptr(threadID), wmStopPageant, window, 0)
+	})
+	c.window, c.stopLoop = window, wake
+	stop := context.AfterFunc(ctx, wake)
+	defer func() {
+		if !stop() {
+			wake() // Wait for any pending post before releasing the thread.
 		}
+		if c.window != 0 {
+			c.window = 0
+			procDestroyWindow.Call(window)
+		}
+		c.stopLoop = nil
 	}()
-	defer close(stop)
+	c.reportReady(nil)
 
 	var msg message
 	for {
@@ -177,7 +196,10 @@ func (c *Component) Start(ctx context.Context) (resultErr error) {
 		if int32(result) == -1 {
 			return fmt.Errorf("GetMessageW: %w", windowsError(callErr))
 		}
-		if result == 0 {
+		if result == 0 || (msg.Window == 0 && msg.Message == wmStopPageant && msg.WParam == window) {
+			if ctx.Err() == nil && c.window == 0 {
+				return errors.New("Pageant window was destroyed")
+			}
 			return nil
 		}
 		procTranslateMessage.Call(uintptr(unsafe.Pointer(&msg)))
@@ -191,8 +213,8 @@ func windowProc(window uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	pageantMu.Unlock()
 	if c != nil && msg == wmCopyData {
 		defer func() {
-			if recovered := recover(); recovered != nil && c.logger != nil {
-				c.logger.Error("Pageant request panic", "error", fmt.Sprint(recovered))
+			if recover() != nil && c.logger != nil {
+				c.logger.Error("Pageant request panic")
 			}
 		}()
 		raw := memoryAt(lParam, int(unsafe.Sizeof(copyDataStruct{})))
@@ -205,6 +227,10 @@ func windowProc(window uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		return 1
 	}
 	if msg == wmDestroy {
+		if c != nil && c.window == window && window != 0 {
+			c.window = 0
+			c.stopLoop()
+		}
 		return 0
 	}
 	result, _, _ := procDefWindowProc.Call(window, uintptr(msg), wParam, lParam)
