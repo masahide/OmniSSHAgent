@@ -86,17 +86,36 @@ func TestSettingsBackendChangedWhileOpen(t *testing.T) {
 	}
 }
 
+func saveEditedSettings(t *testing.T, path string, cfg config.Config) []byte {
+	t.Helper()
+	if err := config.Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Preserve a comment to detect unintended rewrites and verify rollback.
+	data = append([]byte("# editor comment\r\n"), data...)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
 // A registration read can complete after an editor has already saved the file.
 func TestSettingsEditorSaveDuringApply(t *testing.T) {
 	for _, tc := range []struct {
-		name                    string
-		log, registration, fail bool
+		name                            string
+		log, registration, fail, policy bool
 	}{
-		{"log only", true, false, false},
-		{"registration only", false, true, false},
-		{"both", true, true, false},
-		{"registration fails", false, true, true},
-		{"both with rollback", true, true, true},
+		{name: "log only", log: true},
+		{name: "registration only", registration: true},
+		{name: "both", log: true, registration: true},
+		{name: "registration fails", registration: true, fail: true},
+		{name: "both with rollback", log: true, registration: true, fail: true},
+		{name: "matching policy", registration: true, policy: true},
+		{name: "matching policy with log", log: true, registration: true, policy: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var registered bool
@@ -110,17 +129,7 @@ func TestSettingsEditorSaveDuringApply(t *testing.T) {
 			var editorFile []byte
 			autoStartEnabled = func() (bool, error) {
 				if editorFile == nil {
-					if err := config.Save(path, cfg); err != nil {
-						t.Fatal(err)
-					}
-					data, err := os.ReadFile(path)
-					if err != nil {
-						t.Fatal(err)
-					}
-					editorFile = append([]byte("# editor comment\r\n"), data...)
-					if err := os.WriteFile(path, editorFile, 0600); err != nil {
-						t.Fatal(err)
-					}
+					editorFile = saveEditedSettings(t, path, cfg)
 				}
 				return registered, nil
 			}
@@ -138,6 +147,7 @@ func TestSettingsEditorSaveDuringApply(t *testing.T) {
 				comboSelect(d.logLevel, 0)
 			}
 			setChecked(d.autoStart, tc.registration)
+			setChecked(d.alwaysConfirm, tc.policy)
 			err = d.applyChanges()
 			if (tc.fail && !errors.Is(err, writeFailure)) || (!tc.fail && err != nil) {
 				t.Fatalf("Apply error = %v", err)
@@ -157,7 +167,12 @@ func TestSettingsEditorSaveDuringApply(t *testing.T) {
 			if tc.registration {
 				wantWrites = 1
 			}
-			if writes != wantWrites || registered != (tc.registration && !tc.fail) || b.updates != 0 || d.tray.running.AlwaysConfirm || d.tray.running.AuditLog {
+			wantUpdates, wantGuard := 0, errSavedTarget
+			if tc.policy {
+				wantUpdates, wantGuard = 1, nil
+			}
+			if writes != wantWrites || registered != (tc.registration && !tc.fail) || b.updates != wantUpdates ||
+				d.tray.running.AlwaysConfirm != tc.policy || d.tray.running.AuditLog || d.policyNotice != "" {
 				t.Fatalf("writes=%d registered=%v live updates=%d", writes, registered, b.updates)
 			}
 			if v := d.values(); v.AutoStart != registered || !v.AlwaysConfirm || !v.AuditLog || v.LogLevel != cfg.Logging.Level {
@@ -167,7 +182,7 @@ func TestSettingsEditorSaveDuringApply(t *testing.T) {
 				t.Fatalf("unexpected files: %v, %v", entries, err)
 			}
 			checkSettingsMenu(t, d, true, registered)
-			checkKeyGuard(t, d, errSavedTarget)
+			checkKeyGuard(t, d, wantGuard)
 		})
 	}
 }
