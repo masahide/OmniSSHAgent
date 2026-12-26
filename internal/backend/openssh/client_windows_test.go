@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -90,6 +91,47 @@ type extensionAgent struct{ agent.ExtendedAgent }
 
 func (a extensionAgent) Extension(extensionType string, contents []byte) ([]byte, error) {
 	return append([]byte(extensionType+":"), contents...), nil
+}
+
+type constraintReceiver struct {
+	agent.Agent
+	received chan []agent.ConstraintExtension
+}
+
+func (r constraintReceiver) Add(key agent.AddedKey) error {
+	r.received <- key.ConstraintExtensions
+	return nil
+}
+
+func TestAddForwardsConstraintExtensions(t *testing.T) {
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []agent.ConstraintExtension{
+		{ExtensionName: "restrict-destination-v00@openssh.com", ExtensionDetails: []byte("destination")},
+		{ExtensionName: "other@example.org", ExtensionDetails: []byte{0, 1, 2}},
+	}
+	receiver := constraintReceiver{agent.NewKeyring(), make(chan []agent.ConstraintExtension, 1)}
+	client := NewWithDialer("test", time.Second, func(context.Context, string) (io.ReadWriteCloser, error) {
+		server, conn := netPipe()
+		go func() {
+			defer server.Close()
+			_ = agent.ServeAgent(receiver, server)
+		}()
+		return conn, nil
+	})
+	if err := client.Add(agent.AddedKey{PrivateKey: private, ConstraintExtensions: want}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-receiver.received:
+		if !reflect.DeepEqual(got, want) {
+			t.Fatal("forwarded key constraints changed")
+		}
+	default:
+		t.Fatal("external agent did not receive the key")
+	}
 }
 
 func TestForwardsExtendedAgentOperations(t *testing.T) {

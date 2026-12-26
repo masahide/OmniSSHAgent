@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/masahide/OmniSSHAgent/internal/testutil"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 	"golang.org/x/sys/windows"
@@ -223,6 +224,23 @@ func TestOwnedStaleFilesAreRemoved(t *testing.T) {
 			t.Fatalf("%s still exists", candidate)
 		}
 	}
+}
+
+func TestRejectsInvalidEd25519Add(t *testing.T) {
+	component := New(testutil.NewBackend(), "unused", 3*time.Second, nil)
+	nonce := make([]byte, 16)
+	testutil.CheckInvalidAgentAdd(t, func(conn net.Conn) {
+		component.handle(t.Context(), conn, nonce)
+	}, func(conn net.Conn) {
+		for _, block := range [][]byte{nonce, make([]byte, 12)} {
+			if _, err := conn.Write(block); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.ReadFull(conn, make([]byte, len(block))); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
 }
 
 func TestHandshakeRejectsNonceTimeoutAndShortPID(t *testing.T) {

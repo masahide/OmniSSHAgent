@@ -1,7 +1,7 @@
 # Development
 
-OmniSSHAgent targets Windows. The module minimum is Go 1.25.6. Windows CI and
-release builds use Go 1.27.5 from [`.go-version`](../.go-version).
+OmniSSHAgent targets Windows. Both modules require Go 1.26.0 or newer.
+Windows CI and release builds use Go 1.27.5 from [`.go-version`](../.go-version).
 
 `internal/backend` defines the
 SSH Agent contract and contains the external OpenSSH client and embedded
@@ -64,6 +64,29 @@ integration test with:
 ```powershell
 ./scripts/test-installer.ps1
 ```
+
+## Updating Go dependencies
+
+Run these commands from the repository root for the application and the
+Windows version resource tool. Include test dependencies and review the
+changes to both pairs of `go.mod` and `go.sum` files. The archived module
+under `old/` is outside the build and release process. Install
+[`govulncheck`](https://pkg.go.dev/golang.org/x/vuln/cmd/govulncheck) on your
+`PATH` before running the checks.
+
+```powershell
+foreach ($dir in '.', 'scripts/releaseversion') {
+    go -C $dir get -u -t ./...
+    go -C $dir mod tidy
+    go -C $dir mod verify
+    go -C $dir list -m -u all
+    govulncheck -C $dir ./...
+}
+```
+
+If a newer version appears only in the module graph, use
+`go mod why -m <module>` from the relevant directory to check whether the
+application, release tool or their tests import any of its packages.
 
 ## Release checks
 
