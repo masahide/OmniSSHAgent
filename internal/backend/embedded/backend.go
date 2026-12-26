@@ -80,14 +80,6 @@ func NewWithOptions(opts Options) (*Backend, error) {
 	if !ok {
 		return nil, fmt.Errorf("embedded keyring does not implement agent.ExtendedAgent")
 	}
-	confirmTimeout := opts.ConfirmTimeout
-	if confirmTimeout <= 0 {
-		confirmTimeout = defaultConfirmTimeout
-	}
-	defaultLifetime := opts.DefaultLifetime
-	if defaultLifetime < 0 {
-		defaultLifetime = 0
-	}
 	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -96,34 +88,32 @@ func NewWithOptions(opts Options) (*Backend, error) {
 	if baseCtx == nil {
 		baseCtx = context.Background()
 	}
-	return &Backend{
-		keyring:         extended,
-		lifecycleCtx:    baseCtx,
-		confirmer:       opts.Confirmer,
-		alwaysConfirm:   opts.AlwaysConfirm,
-		confirmTimeout:  confirmTimeout,
-		defaultLifetime: defaultLifetime,
-		now:             nowFn,
-		meta:            make(map[string]keyRecord),
-		confirmSem:      make(chan struct{}, 1),
-	}, nil
+	b := &Backend{
+		keyring:      extended,
+		lifecycleCtx: baseCtx,
+		confirmer:    opts.Confirmer,
+		now:          nowFn,
+		meta:         make(map[string]keyRecord),
+		confirmSem:   make(chan struct{}, 1),
+	}
+	b.UpdatePolicy(backend.PolicyConfig{
+		AlwaysConfirm:   opts.AlwaysConfirm,
+		ConfirmTimeout:  opts.ConfirmTimeout,
+		DefaultLifetime: opts.DefaultLifetime,
+	})
+	return b, nil
 }
 
 // UpdatePolicy applies confirmation and default lifetime settings immediately
 // without restarting the agent or dropping loaded keys.
 func (b *Backend) UpdatePolicy(p backend.PolicyConfig) {
-	confirmTimeout := p.ConfirmTimeout
-	if confirmTimeout <= 0 {
-		confirmTimeout = defaultConfirmTimeout
-	}
-	defaultLifetime := p.DefaultLifetime
-	if defaultLifetime < 0 {
-		defaultLifetime = 0
+	if p.ConfirmTimeout <= 0 {
+		p.ConfirmTimeout = defaultConfirmTimeout
 	}
 	b.mu.Lock()
 	b.alwaysConfirm = p.AlwaysConfirm
-	b.confirmTimeout = confirmTimeout
-	b.defaultLifetime = defaultLifetime
+	b.confirmTimeout = p.ConfirmTimeout
+	b.defaultLifetime = max(p.DefaultLifetime, 0)
 	b.mu.Unlock()
 }
 

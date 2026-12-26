@@ -1,12 +1,16 @@
 # Configuration
 
 The default file is `%APPDATA%\OmniSSHAgent\config.toml`. Unknown fields are
-rejected. Direct file edits, interface toggles, backend type switches, and log
-level changes take effect after quitting and restarting OmniSSHAgent. When the
-`embedded` backend is active, changing `always_confirm`, `confirm_timeout`, or
-`default_lifetime` via the Settings dialog applies immediately without
-restarting (without dropping loaded keys; changing `default_lifetime` affects
-newly added keys only and does not alter existing key expiration times).
+rejected. Restart OmniSSHAgent to pick up direct file edits, changes to
+interfaces, the backend type, external pipe settings or log level.
+
+When the embedded agent is running, **Apply** and **OK** in **Settings** take
+effect immediately for `always_confirm`, `confirm_timeout` and
+`default_lifetime`. Loaded keys keep their expiration times and per-key
+confirmation requirements. The default lifetime applies only to new keys.
+An open confirmation keeps its deadline. A queued request uses the shorter
+of the time remaining on its original deadline and the new timeout when its
+prompt opens.
 
 ```toml
 version = 1
@@ -58,10 +62,7 @@ level = "info"
   `default_lifetime`) are omitted from the default `windows-openssh` config.
 - `interfaces.*.enabled` independently enables each compatibility interface.
 - The Pageant and Cygwin/MSYS2 Boolean settings can also be changed from the
-  notification-area menu or the Settings dialog. Interface, backend type, and
-  log level changes take effect after restarting OmniSSHAgent; embedded
-  confirmation and default TTL settings saved via Settings apply immediately
-  while the embedded backend is active (existing key lifetimes are unchanged).
+  notification-area menu or the Settings dialog.
 - `tray.show_sign_notifications` is reserved for a future feature and has no
   effect in the current release.
 - An empty Cygwin path resolves to

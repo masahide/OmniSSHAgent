@@ -101,6 +101,29 @@ func TestCreateDefaultDoesNotOverwrite(t *testing.T) {
 	}
 }
 
+func TestRollbackPreservesLaterEdits(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	cfg := Default()
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Logging.Level = "debug"
+	rollback, err := SaveWithRollback(path, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Logging.Level = "warn"
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := rollback(); err == nil {
+		t.Fatal("rollback should report an intervening edit")
+	}
+	if got, err := Load(path); err != nil || got != cfg {
+		t.Fatalf("lost the intervening edit: got=%+v err=%v", got, err)
+	}
+}
+
 func TestConfirmationAndLifetimeConfig(t *testing.T) {
 	cfg := Default()
 	cfg.Backend.Type = BackendEmbedded

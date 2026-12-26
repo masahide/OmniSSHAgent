@@ -194,14 +194,15 @@ The notification-area menu provides:
 - Quit
 
 Open **Manage keys** from the tray or **Settings**. Check the active external
-pipe or embedded agent shown above the list. If you change the backend, pipe,
-or timeout, **Add** and **Remove** stay disabled until you apply the change,
-quit OmniSSHAgent and start it again. When the embedded backend is already
-active, saving confirmation (`always_confirm`, `confirm_timeout`) or
-`default_lifetime` changes via **Settings** applies immediately without
-restarting or dropping loaded keys (unsaved edits still keep **Add** and
-**Remove** disabled until applied or undone). **Refresh** always lists the
-running agent's keys.
+pipe or embedded agent shown above the list. **Refresh** always lists the
+running agent's keys. **Add** and **Remove** stay disabled while backend edits
+are pending. Apply or undo the edits first. Changing the backend type, external
+pipe or connection timeout also requires a restart.
+
+When the embedded agent is running, use **Apply** or **OK** in **Settings**
+to change signature confirmation, the confirmation timeout or the default key
+lifetime without losing loaded keys. Existing keys keep their expiration
+times and any per-key confirmation requirements.
 
 **Add** asks for a passphrase for encrypted key files. OmniSSHAgent does not
 save the passphrase or file path. The embedded agent holds keys in process
@@ -213,7 +214,9 @@ to an external agent may still take effect. Reopen the dialog and check the
 list before retrying.
 
 The **Start with Windows** setting registers OmniSSHAgent for the current user
-and does not require administrator privileges.
+and does not require administrator privileges. If saving this setting fails,
+OmniSSHAgent attempts to restore the previous configuration file and reports
+any changes that could not be undone.
 
 Changes made directly to `config.toml` take effect after OmniSSHAgent is
 restarted. Pageant and Cygwin/MSYS2 enable settings can also be changed from the

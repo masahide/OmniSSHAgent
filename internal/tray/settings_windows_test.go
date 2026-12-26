@@ -45,7 +45,7 @@ func TestMergeSettingsValidatesAndPreservesReservedFields(t *testing.T) {
 	if cfg.Backend.Type != config.BackendWindowsOpenSSH {
 		t.Fatalf("type=%q", cfg.Backend.Type)
 	}
-	if err := validateSettings(cfg, `C:\cfg.toml`, `C:\Users\tester`); err != nil {
+	if _, err := config.Validate(cfg, `C:\cfg.toml`, "", `C:\Users\tester`); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -60,7 +60,7 @@ func TestMergeSettingsRejectsInvalidValues(t *testing.T) {
 		ConnectTimeout: "5s",
 		LogLevel:       "info",
 	})
-	if err := validateSettings(cfg, `C:\cfg.toml`, `C:\Users\tester`); err == nil {
+	if _, err := config.Validate(cfg, `C:\cfg.toml`, "", `C:\Users\tester`); err == nil {
 		t.Fatal("expected relative socket path to fail")
 	}
 }
@@ -77,7 +77,7 @@ func TestMergeSettingsSelectsEmbeddedBackend(t *testing.T) {
 	if cfg.Backend.Type != config.BackendEmbedded {
 		t.Fatalf("type=%q", cfg.Backend.Type)
 	}
-	if err := validateSettings(cfg, `C:\cfg.toml`, `C:\Users\tester`); err != nil {
+	if _, err := config.Validate(cfg, `C:\cfg.toml`, "", `C:\Users\tester`); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -197,7 +197,7 @@ func TestMergeSettingsEmbeddedConfirmationAndPreservesDisabledFields(t *testing.
 		DefaultLifetime: "4h",
 		LogLevel:        "info",
 	})
-	if err := validateSettings(cfg, `C:\cfg.toml`, `C:\Users\tester`); err != nil {
+	if _, err := config.Validate(cfg, `C:\cfg.toml`, "", `C:\Users\tester`); err != nil {
 		t.Fatal(err)
 	}
 	if !cfg.Backend.AlwaysConfirm || cfg.Backend.ConfirmTimeout != "45s" || cfg.Backend.DefaultLifetime != "4h" {
@@ -216,7 +216,7 @@ func TestMergeSettingsEmbeddedConfirmationAndPreservesDisabledFields(t *testing.
 		DefaultLifetime: "invalid",
 		LogLevel:        "info",
 	})
-	if err := validateSettings(cfg, `C:\cfg.toml`, `C:\Users\tester`); err != nil {
+	if _, err := config.Validate(cfg, `C:\cfg.toml`, "", `C:\Users\tester`); err != nil {
 		t.Fatalf("disabled embedded fields should not invalidate windows-openssh config: %v", err)
 	}
 	if cfg.Backend.ConfirmTimeout != "45s" || cfg.Backend.DefaultLifetime != "4h" {

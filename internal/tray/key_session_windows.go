@@ -31,9 +31,9 @@ func (t *Tray) SetBackend(b backend.Backend, running config.RuntimeConfig) {
 	t.backendGen++
 }
 
-func (t *Tray) applyPolicyUpdate(rt config.RuntimeConfig) bool {
+func (t *Tray) applyPolicyUpdate(rt config.RuntimeConfig) {
 	if rt.BackendType != config.BackendEmbedded {
-		return false
+		return
 	}
 	t.mu.Lock()
 	b := t.agent
@@ -41,7 +41,7 @@ func (t *Tray) applyPolicyUpdate(rt config.RuntimeConfig) bool {
 	runningEmbedded := t.running.BackendType == config.BackendEmbedded
 	t.mu.Unlock()
 	if !runningEmbedded || !applyPolicyUpdate(b, rt) {
-		return false
+		return
 	}
 	t.mu.Lock()
 	if t.backendGen == gen && t.running.BackendType == config.BackendEmbedded {
@@ -50,7 +50,6 @@ func (t *Tray) applyPolicyUpdate(rt config.RuntimeConfig) bool {
 		t.running.DefaultLifetime = rt.DefaultLifetime
 	}
 	t.mu.Unlock()
-	return true
 }
 
 func (t *Tray) newKeysDialog(owner uintptr) (*keysDialog, error) {
@@ -90,7 +89,7 @@ func sameKeyTarget(a, b config.RuntimeConfig) bool {
 var (
 	errInvalidTarget  = errors.New("Cannot verify saved settings. Check config.toml before changing keys.")
 	errSavedTarget    = errors.New("Backend settings changed. Quit and restart OmniSSHAgent before adding or removing keys.")
-	errSelectedTarget = errors.New("Backend edits are pending. Apply and restart OmniSSHAgent or undo the edits before changing keys.")
+	errSelectedTarget = errors.New("Apply or undo pending backend edits before changing keys.")
 )
 
 func (s keySession) checkTarget(selected *settingsValues) error {

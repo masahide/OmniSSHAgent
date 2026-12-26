@@ -3,6 +3,8 @@
 package tray
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -88,6 +90,7 @@ type settingsDialog struct {
 	defaultLifetime    uintptr
 	backendNote        uintptr
 	autoStart          uintptr
+	loadedAutoStart    bool
 	logLevel           uintptr
 }
 
@@ -106,11 +109,6 @@ func mergeSettings(cfg config.Config, v settingsValues) config.Config {
 	}
 	cfg.Logging.Level = strings.ToLower(strings.TrimSpace(v.LogLevel))
 	return cfg
-}
-
-func validateSettings(cfg config.Config, configPath, userProfile string) error {
-	_, err := config.Validate(cfg, configPath, "", userProfile)
-	return err
 }
 
 func (t *Tray) openSettings() {
@@ -339,6 +337,7 @@ func (d *settingsDialog) load() error {
 	if err != nil {
 		return err
 	}
+	d.loadedAutoStart = enabled
 	setChecked(d.autoStart, enabled)
 	return nil
 }
@@ -392,33 +391,65 @@ func (d *settingsDialog) updateBackendControls() {
 }
 
 func (d *settingsDialog) apply() bool {
-	if _, err := createDefaultConfig(d.tray.configPath); err != nil {
+	if err := d.applyChanges(); err != nil {
 		showError(d.hwnd, "Settings", err)
 		return false
 	}
-	cfg, err := config.Load(d.tray.configPath)
-	if err != nil {
-		showError(d.hwnd, "Settings", err)
-		return false
-	}
+	return true
+}
+
+func (d *settingsDialog) applyChanges() error {
 	v := d.values()
-	cfg = mergeSettings(cfg, v)
-	rt, err := config.Validate(cfg, d.tray.configPath, "", os.Getenv("USERPROFILE"))
+	path := d.tray.configPath
+	cfg, err := config.Load(path)
 	if err != nil {
-		showError(d.hwnd, "Settings", err)
-		return false
+		return err
 	}
-	if err := setAutoStartEnabled(v.AutoStart); err != nil {
-		showError(d.hwnd, "Auto-start setting failed", err)
-		return false
+	cfg = mergeSettings(cfg, v)
+	rt, err := config.Validate(cfg, path, "", os.Getenv("USERPROFILE"))
+	if err != nil {
+		return err
 	}
-	if err := config.Save(d.tray.configPath, cfg); err != nil {
-		showError(d.hwnd, "Settings", err)
-		return false
+	if err := d.saveSettings(cfg, v.AutoStart); err != nil {
+		// Reflect what actually persisted, including a failed rollback.
+		return errors.Join(err, d.load(), d.tray.applyMenuChecks())
 	}
 	d.tray.applyPolicyUpdate(rt)
 	_ = d.tray.applyMenuChecks()
-	return true
+	return nil
+}
+
+func (d *settingsDialog) saveSettings(cfg config.Config, autoStart bool) error {
+	current, err := autoStartEnabled()
+	if err != nil {
+		return fmt.Errorf("read Start with Windows: %w", err)
+	}
+	path := d.tray.configPath
+	// An unrelated edit must leave the registration alone, even if it
+	// changed outside the dialog while Settings was open.
+	if autoStart == d.loadedAutoStart || autoStart == current {
+		if err := config.Save(path, cfg); err != nil {
+			return err
+		}
+		d.loadedAutoStart = current
+		setChecked(d.autoStart, current)
+		return nil
+	}
+
+	rollback, err := config.SaveWithRollback(path, cfg)
+	if err != nil {
+		return err
+	}
+	if err := setAutoStartEnabled(autoStart); err != nil {
+		if restoreErr := rollback(); restoreErr != nil {
+			return fmt.Errorf("Start with Windows could not be changed (%w).\n\n"+
+				"The new config.toml was saved and the old file could not be restored (%w). "+
+				"The running agent still uses its previous settings. Check the file before retrying.", err, restoreErr)
+		}
+		return fmt.Errorf("Start with Windows could not be changed (%w). The previous configuration was restored.", err)
+	}
+	d.loadedAutoStart = autoStart
+	return nil
 }
 
 func applyPolicyUpdate(b backend.Backend, rt config.RuntimeConfig) bool {

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/masahide/OmniSSHAgent/internal/backend"
@@ -678,53 +679,53 @@ func TestUpdatePolicyAppliesLive(t *testing.T) {
 	}
 }
 
-func TestUpdatePolicyShortensQueuedConfirmTimeout(t *testing.T) {
-	firstStarted := make(chan struct{})
-	releaseFirst := make(chan struct{})
-	var secondTimeout atomic.Int64
-	var callNum atomic.Int32
+func TestUpdatePolicyQueuedConfirmTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		newTimeout, want time.Duration
+	}{
+		{"shorten", 5 * time.Second, 5 * time.Second},
+		{"do not extend original deadline", time.Minute, 8 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var shown time.Duration
+				b, err := NewWithOptions(Options{
+					Confirmer: backend.ConfirmerFunc(func(ctx context.Context, req backend.ConfirmRequest) (bool, error) {
+						shown = req.Timeout
+						if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) != tc.want {
+							t.Errorf("prompt deadline in %s, want %s", time.Until(deadline), tc.want)
+						}
+						return true, nil
+					}),
+					ConfirmTimeout: 10 * time.Second,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				public, private := newKey(t)
+				if err := b.Add(agent.AddedKey{PrivateKey: private, ConfirmBeforeUse: true}); err != nil {
+					t.Fatal(err)
+				}
 
-	b, err := NewWithOptions(Options{
-		Confirmer: backend.ConfirmerFunc(func(_ context.Context, req backend.ConfirmRequest) (bool, error) {
-			n := callNum.Add(1)
-			if n == 1 {
-				close(firstStarted)
-				<-releaseFirst
-				return true, nil
-			}
-			secondTimeout.Store(int64(req.Timeout))
-			return true, nil
-		}),
-		ConfirmTimeout: 2 * time.Minute,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	public, private := newKey(t)
-	if err := b.Add(agent.AddedKey{PrivateKey: private, ConfirmBeforeUse: true}); err != nil {
-		t.Fatal(err)
-	}
-
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		_, _ = b.Sign(public, []byte("first"))
-	}()
-	<-firstStarted
-	go func() {
-		defer wg.Done()
-		_, _ = b.Sign(public, []byte("second"))
-	}()
-	time.Sleep(25 * time.Millisecond)
-
-	// Shorten timeout while second request is queued.
-	b.UpdatePolicy(backend.PolicyConfig{ConfirmTimeout: 5 * time.Second})
-	close(releaseFirst)
-	wg.Wait()
-
-	got := time.Duration(secondTimeout.Load())
-	if got <= 0 || got > 5*time.Second {
-		t.Fatalf("queued request timeout = %s, want <= 5s", got)
+				// Hold the confirmation slot until the request is waiting with its original deadline.
+				b.confirmSem <- struct{}{}
+				done := make(chan error, 1)
+				go func() {
+					_, err := b.Sign(public, []byte("queued"))
+					done <- err
+				}()
+				synctest.Wait()
+				time.Sleep(2 * time.Second)
+				b.UpdatePolicy(backend.PolicyConfig{ConfirmTimeout: tc.newTimeout})
+				<-b.confirmSem
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				if shown != tc.want {
+					t.Fatalf("prompt timeout = %s, want %s", shown, tc.want)
+				}
+			})
+		})
 	}
 }
