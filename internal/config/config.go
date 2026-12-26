@@ -38,6 +38,7 @@ type BackendConfig struct {
 	AlwaysConfirm   bool   `toml:"always_confirm,omitempty"`
 	ConfirmTimeout  string `toml:"confirm_timeout,omitempty"`
 	DefaultLifetime string `toml:"default_lifetime,omitempty"`
+	AuditLog        bool   `toml:"audit_log,omitempty"`
 }
 
 type InterfaceConfig struct {
@@ -71,6 +72,7 @@ type RuntimeConfig struct {
 	AlwaysConfirm         bool
 	ConfirmTimeout        time.Duration
 	DefaultLifetime       time.Duration
+	AuditLog              bool
 	CygwinPath            string
 	PageantEnabled        bool
 	CygwinEnabled         bool
@@ -193,6 +195,7 @@ func Validate(cfg Config, configPath, logDirectory, userProfile string) (Runtime
 		AlwaysConfirm:         cfg.Backend.AlwaysConfirm,
 		ConfirmTimeout:        confirmTimeout,
 		DefaultLifetime:       defaultLifetime,
+		AuditLog:              cfg.Backend.Type == BackendEmbedded && cfg.Backend.AuditLog,
 		CygwinPath:            filepath.Clean(cygwinPath),
 		PageantEnabled:        cfg.Interfaces.Pageant.Enabled,
 		CygwinEnabled:         cfg.Interfaces.Cygwin.Enabled,

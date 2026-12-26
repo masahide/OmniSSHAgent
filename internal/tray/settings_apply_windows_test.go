@@ -187,3 +187,28 @@ func TestSettingsRetryAfterRegistryFailure(t *testing.T) {
 	}
 	checkSettingsMenu(t, d, true, true)
 }
+
+func TestSettingsAuditChangeRequiresRestart(t *testing.T) {
+	var registered bool
+	d, b := hiddenSettings(t, &registered)
+	if isChecked(d.auditLog) || !enabled(d.auditLog) {
+		t.Fatal("embedded logging should start unchecked and available")
+	}
+	setChecked(d.auditLog, true)
+	setChecked(d.alwaysConfirm, true)
+	if err := d.applyChanges(); err != nil {
+		t.Fatal(err)
+	}
+	saved := testRunningConfig(t, d.tray.configPath)
+	if !saved.AuditLog || d.tray.running.AuditLog || !b.last.AlwaysConfirm || !sameKeyTarget(saved, d.tray.running) {
+		t.Fatal("audit selection should persist while confirmation changes apply live")
+	}
+	if err := d.load(); err != nil || !isChecked(d.auditLog) {
+		t.Fatalf("audit setting did not survive reload: %v", err)
+	}
+	comboSelect(d.backendType, 0)
+	d.updateBackendControls()
+	if enabled(d.auditLog) {
+		t.Fatal("Windows OpenSSH must not offer embedded audit logging")
+	}
+}

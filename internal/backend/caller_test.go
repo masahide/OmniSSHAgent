@@ -103,4 +103,20 @@ func TestCallerSummaryAndSanitization(t *testing.T) {
 	if got := SanitizeDisplayString(dirty, 64); got != "gitevil" {
 		t.Fatalf("sanitized = %q", got)
 	}
+
+	withParents := CallerInfo{
+		Transport:        "OpenSSH Pipe",
+		PID:              4242,
+		PIDSource:        PIDSourceOpenSSHPipeOS,
+		ProcessName:      "ssh.exe",
+		ExecutablePath:   `C:\Windows\System32\OpenSSH\ssh.exe`,
+		AncestryVerified: true,
+		Parents: []ProcessInfo{
+			{PID: 3000, Name: "git.exe"},
+			{PID: 2000, Name: "codex.exe"},
+		},
+	}
+	if got := withParents.Summary(); got != `ssh.exe (PID 4242) via OpenSSH Pipe [C:\Windows\System32\OpenSSH\ssh.exe] <- git.exe <- codex.exe` {
+		t.Fatalf("parent chain summary = %q", got)
+	}
 }

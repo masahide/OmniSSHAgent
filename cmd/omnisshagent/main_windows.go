@@ -90,7 +90,9 @@ func run(args []string) int {
 	} else {
 		_ = logCloser.Close()
 		logger, logCloser = logging.New(runtimeConfig.LogDirectory, runtimeConfig.LogLevel)
-		backendClient, backendErr := newBackend(ctx, runtimeConfig)
+		auditLogger := logging.NewAuditLogger(runtimeConfig.LogDirectory, runtimeConfig.AuditLog, logger)
+		defer func() { _ = auditLogger.Close() }()
+		backendClient, backendErr := newBackend(ctx, runtimeConfig, auditLogger)
 		if backendErr != nil {
 			logger.Error("backend initialization error", "error", backendErr)
 			t.SetState(app.StateDegraded)
@@ -126,7 +128,7 @@ func run(args []string) int {
 	return cli.ExitOK
 }
 
-func newBackend(ctx context.Context, runtimeConfig config.RuntimeConfig) (backend.Backend, error) {
+func newBackend(ctx context.Context, runtimeConfig config.RuntimeConfig, auditor backend.Auditor) (backend.Backend, error) {
 	switch runtimeConfig.BackendType {
 	case config.BackendWindowsOpenSSH:
 		return openssh.New(runtimeConfig.BackendPipePath, runtimeConfig.ConnectTimeout).WithContext(ctx), nil
@@ -134,9 +136,11 @@ func newBackend(ctx context.Context, runtimeConfig config.RuntimeConfig) (backen
 		return embedded.NewWithOptions(embedded.Options{
 			Context:         ctx,
 			Confirmer:       tray.NewConfirmer(),
+			Auditor:         auditor,
 			AlwaysConfirm:   runtimeConfig.AlwaysConfirm,
 			ConfirmTimeout:  runtimeConfig.ConfirmTimeout,
 			DefaultLifetime: runtimeConfig.DefaultLifetime,
+			AuditLog:        runtimeConfig.AuditLog,
 		})
 	default:
 		return nil, fmt.Errorf("unsupported runtime backend type %q", runtimeConfig.BackendType)

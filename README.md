@@ -335,6 +335,13 @@ Logs are written under:
 %LOCALAPPDATA%\OmniSSHAgent\logs
 ```
 
+The embedded agent can record signing decisions in `audit.jsonl` in the same
+directory. This is off by default. To turn it on, select **Log signing
+metadata to audit.jsonl** in **Settings** and restart OmniSSHAgent. The log
+includes key fingerprints and process names when available. It rotates at
+5 MiB and keeps up to three backups. See [audit logging](docs/configuration.md#signing-audit-log)
+for the fields recorded and what caller information means.
+
 See [testing and troubleshooting](docs/testing.md) for service checks, socket
 checks, Pageant conflicts, and log interpretation.
 
@@ -370,8 +377,10 @@ OmniSSHAgent does not provide a persistent key store.
   memory and are discarded on exit
 - Private-key paths and decryption passphrases are not persisted
 - SSH agent request and signing payloads are not written to logs
-- The embedded OpenSSH Named Pipe grants access only to SYSTEM and the current
-  Windows user
+- The optional audit log excludes signatures, SSH usernames, raw namespaces,
+  key comments, executable paths and command lines
+- The embedded OpenSSH Named Pipe and optional `audit.jsonl` grant access only
+  to `SYSTEM` and the current Windows user
 - The Cygwin-compatible TCP listener binds only to `127.0.0.1`
 - Cygwin connections require the socket descriptor nonce handshake
 - On exit, OmniSSHAgent leaves the descriptor and its `.owner` file in place
@@ -446,7 +455,8 @@ The current application does not provide:
 - Full configuration hot reload (interface, backend type, and log changes require a restart)
 - Automatic updates inside the application
 - Authenticode signing
-- Log retention or size-based cleanup
+- Log retention or size-based cleanup for application logs (only the optional
+  `audit.jsonl` rotates at 5 MiB / 3 backups)
 - Windows 10 support
 
 ## Related documentation

@@ -130,12 +130,13 @@ func TestConfirmationAndLifetimeConfig(t *testing.T) {
 	cfg.Backend.AlwaysConfirm = true
 	cfg.Backend.ConfirmTimeout = "45s"
 	cfg.Backend.DefaultLifetime = "8h"
+	cfg.Backend.AuditLog = true
 	rt, err := Validate(cfg, `C:\cfg.toml`, `C:\logs`, `C:\Users\tester`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !rt.AlwaysConfirm {
-		t.Fatal("expected AlwaysConfirm=true")
+	if !rt.AlwaysConfirm || !rt.AuditLog {
+		t.Fatalf("expected AlwaysConfirm=true and AuditLog=true, got %+v", rt)
 	}
 	if rt.ConfirmTimeout != 45*time.Second {
 		t.Fatalf("confirm timeout = %s", rt.ConfirmTimeout)
@@ -163,7 +164,10 @@ func TestConfirmationAndLifetimeConfig(t *testing.T) {
 	extCfg.Backend.Type = BackendWindowsOpenSSH
 	extCfg.Backend.ConfirmTimeout = "not-a-duration"
 	extCfg.Backend.DefaultLifetime = "-10s"
-	if _, err := Validate(extCfg, `C:\cfg.toml`, `C:\logs`, `C:\Users\tester`); err != nil {
+	extCfg.Backend.AuditLog = true
+	if external, err := Validate(extCfg, `C:\cfg.toml`, `C:\logs`, `C:\Users\tester`); err != nil {
 		t.Fatalf("external backend should ignore unused embedded fields: %v", err)
+	} else if external.AuditLog {
+		t.Fatal("external mode must not enable embedded audit logging")
 	}
 }
