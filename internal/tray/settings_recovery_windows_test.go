@@ -342,6 +342,84 @@ func TestSettingsLateConflictWithRegistrationRefreshFailure(t *testing.T) {
 	}
 }
 
+// A registration failure can leave the new file installed but unreadable.
+// Only a fresh read can confirm its policy or clear an earlier recovery path.
+func TestSettingsStaleFallbackPolicyNotice(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		running bool
+		live    string
+		saved   string
+	}{
+		{"enable confirmation", false, "off in the running agent", "on in config.toml"},
+		{"disable confirmation", true, "on in the running agent", "off in config.toml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var registered bool
+			d, b := hiddenSettings(t, &registered)
+			if tc.running {
+				setChecked(d.alwaysConfirm, true)
+				submitSettings(t, d, idApply, 0)
+			}
+			path := d.tray.configPath
+			running, updates := d.tray.running, b.updates
+			original, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Retain a real copy, then restore the timeout in the next save.
+			timeout := d.loaded.ConfirmTimeout
+			setWindowText(d.confirmTimeout, "47s")
+			recovery := retainSettingsCopy(t, d)
+			setWindowText(d.confirmTimeout, timeout)
+
+			// Block both rollback and refresh after the new policy is saved.
+			var reader *os.File
+			writeErr := errors.New("registration unavailable")
+			setAutoStartEnabled = func(bool) error {
+				reader = holdSettingsReader(t, path, 0)
+				return writeErr
+			}
+			setChecked(d.alwaysConfirm, !tc.running)
+			setChecked(d.autoStart, true)
+			err = submitSettings(t, d, idApply, mbIconError)
+			if !errors.Is(err, writeErr) || !errors.Is(err, windows.ERROR_SHARING_VIOLATION) ||
+				!d.tray.policyPending || d.tray.policyRecovery != recovery {
+				t.Fatalf("lost registration error, sharing error or pending recovery: %v", err)
+			}
+			checkUnverifiedPolicy(t, d, err, tc.live)
+			if err := reader.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			warning := submitSettings(t, d, idApply, mbIconWarning)
+			want := tc.saved + " and " + tc.live
+			if !strings.Contains(warning.Error(), want) || !strings.Contains(windowText(d.backendNote), want) ||
+				!strings.Contains(warning.Error(), recovery) || d.tray.policyRecovery != recovery {
+				t.Fatalf("missing verified difference or recovery path: %v", warning)
+			}
+			checkKeyGuard(t, d, errSavedTarget)
+
+			// An editor now saves the policy that matches the running agent.
+			cfg, err := config.Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Backend.AlwaysConfirm = tc.running
+			saveEditedSettings(t, path, cfg)
+			submitSettings(t, d, idApply, 0)
+			if d.policyNotice != "" || d.tray.policyPending || d.tray.policyRecovery != "" ||
+				b.updates != updates || d.tray.running != running || registered {
+				t.Fatal("agreement left stale guidance or changed the running state")
+			}
+			if got, err := os.ReadFile(recovery); err != nil || !bytes.Equal(got, original) {
+				t.Fatal("lost the earlier recovery copy")
+			}
+			checkKeyGuard(t, d, nil)
+		})
+	}
+}
+
 func TestSettingsRegistrationRollbackNotice(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
