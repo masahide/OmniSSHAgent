@@ -28,6 +28,7 @@ const (
 
 	sshMsgUserAuthRequest = 50
 	maxDisplayLen         = 256
+	maxCallerParents      = 4
 )
 
 var sshSigMagic = []byte("SSHSIG")
@@ -58,9 +59,8 @@ func SanitizeDisplayString(s string, maxLen int) string {
 
 // ProcessInfo identifies a local process in a caller's parent chain.
 type ProcessInfo struct {
-	PID            uint32 `json:"pid"`
-	Name           string `json:"name,omitempty"`
-	ExecutablePath string `json:"executable_path,omitempty"`
+	PID  uint32 `json:"pid"`
+	Name string `json:"name,omitempty"`
 }
 
 // CallerInfo describes the local client requesting an agent operation.

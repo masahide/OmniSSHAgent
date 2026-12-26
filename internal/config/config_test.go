@@ -164,7 +164,10 @@ func TestConfirmationAndLifetimeConfig(t *testing.T) {
 	extCfg.Backend.Type = BackendWindowsOpenSSH
 	extCfg.Backend.ConfirmTimeout = "not-a-duration"
 	extCfg.Backend.DefaultLifetime = "-10s"
-	if _, err := Validate(extCfg, `C:\cfg.toml`, `C:\logs`, `C:\Users\tester`); err != nil {
+	extCfg.Backend.AuditLog = true
+	if external, err := Validate(extCfg, `C:\cfg.toml`, `C:\logs`, `C:\Users\tester`); err != nil {
 		t.Fatalf("external backend should ignore unused embedded fields: %v", err)
+	} else if external.AuditLog {
+		t.Fatal("external mode must not enable embedded audit logging")
 	}
 }

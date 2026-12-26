@@ -6,6 +6,7 @@
 package logging
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"unsafe"
@@ -30,22 +31,29 @@ func openProtectedAuditFile(path string) (*os.File, error) {
 		Length:             uint32(unsafe.Sizeof(windows.SecurityAttributes{})),
 		SecurityDescriptor: sd,
 	}
-	// FILE_APPEND_DATA | WRITE_DAC | READ_CONTROL | SYNCHRONIZE allows safe
-	// append writes and handle-based DACL enforcement without truncating.
-	// FILE_SHARE_DELETE allows log rotation even while a viewer holds the file open.
-	access := uint32(windows.FILE_APPEND_DATA | windows.WRITE_DAC | windows.READ_CONTROL | windows.SYNCHRONIZE)
-	share := uint32(windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE)
+	// Allow readers and rotation, but keep a single writer for size accounting.
+	access := uint32(windows.FILE_APPEND_DATA | windows.FILE_READ_ATTRIBUTES | windows.WRITE_DAC | windows.READ_CONTROL | windows.SYNCHRONIZE)
+	share := uint32(windows.FILE_SHARE_READ | windows.FILE_SHARE_DELETE)
 	handle, err := windows.CreateFile(
 		pathPtr,
 		access,
 		share,
 		sa,
 		windows.OPEN_ALWAYS,
-		windows.FILE_ATTRIBUTE_NORMAL,
+		windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT,
 		0,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create protected audit file: %w", err)
+	}
+	// Verify the opened object before changing an existing file's permissions.
+	var info windows.ByHandleFileInformation
+	kind, err := windows.GetFileType(handle)
+	if err != nil || kind != windows.FILE_TYPE_DISK || windows.GetFileInformationByHandle(handle, &info) != nil ||
+		info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+		info.NumberOfLinks != 1 {
+		_ = windows.CloseHandle(handle)
+		return nil, errors.New("audit destination must be a regular file with a single link")
 	}
 	if err := windows.SetSecurityInfo(
 		handle,
@@ -64,8 +72,11 @@ func openProtectedAuditFile(path string) (*os.File, error) {
 
 func auditSecurityDescriptor() (*windows.SECURITY_DESCRIPTOR, *windows.ACL, error) {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
-	if err != nil || user.User.Sid == nil {
+	if err != nil {
 		return nil, nil, fmt.Errorf("resolve current user SID: %w", err)
+	}
+	if user.User.Sid == nil {
+		return nil, nil, errors.New("token has no user SID")
 	}
 	sddl := "D:P(A;;GA;;;SY)(A;;GA;;;" + user.User.Sid.String() + ")"
 	sd, err := windows.SecurityDescriptorFromString(sddl)
@@ -73,8 +84,11 @@ func auditSecurityDescriptor() (*windows.SECURITY_DESCRIPTOR, *windows.ACL, erro
 		return nil, nil, fmt.Errorf("build audit security descriptor: %w", err)
 	}
 	dacl, _, err := sd.DACL()
-	if err != nil || dacl == nil {
+	if err != nil {
 		return nil, nil, fmt.Errorf("extract audit DACL: %w", err)
+	}
+	if dacl == nil {
+		return nil, nil, errors.New("missing audit DACL")
 	}
 	return sd, dacl, nil
 }

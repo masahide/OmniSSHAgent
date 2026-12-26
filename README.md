@@ -335,10 +335,12 @@ Logs are written under:
 %LOCALAPPDATA%\OmniSSHAgent\logs
 ```
 
-When `backend.audit_log = true` in `embedded` mode, metadata-only signing audit
-records are also written to `%LOCALAPPDATA%\OmniSSHAgent\logs\audit.jsonl`
-(rotated at 5 MiB, keeping up to 3 backups, protected by a DACL granting access
-only to `SYSTEM` and the current Windows user).
+The embedded agent can record signing decisions in `audit.jsonl` in the same
+directory. This is off by default. To turn it on, select **Log signing
+metadata to audit.jsonl** in **Settings** and restart OmniSSHAgent. The log
+includes key fingerprints and process names when available. It rotates at
+5 MiB and keeps up to three backups. See [audit logging](docs/configuration.md#signing-audit-log)
+for the fields recorded and what caller information means.
 
 See [testing and troubleshooting](docs/testing.md) for service checks, socket
 checks, Pageant conflicts, and log interpretation.
@@ -374,11 +376,9 @@ OmniSSHAgent does not provide a persistent key store.
 - With the embedded backend, loaded keys exist only in OmniSSHAgent process
   memory and are discarded on exit
 - Private-key paths and decryption passphrases are not persisted
-- SSH agent request and signing payloads are not written to logs (the optional
-  embedded `audit.jsonl` records only timestamps, outcomes, key fingerprints and
-  algorithms, fixed action categories, and contextual caller process/lineage
-  metadata—never raw payloads, signatures, SSH usernames, arbitrary namespaces,
-  key comments, private keys, passphrases, or command lines)
+- SSH agent request and signing payloads are not written to logs
+- The optional audit log excludes signatures, SSH usernames, raw namespaces,
+  key comments, executable paths and command lines
 - The embedded OpenSSH Named Pipe and optional `audit.jsonl` grant access only
   to `SYSTEM` and the current Windows user
 - The Cygwin-compatible TCP listener binds only to `127.0.0.1`

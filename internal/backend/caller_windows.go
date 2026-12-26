@@ -24,7 +24,7 @@ func LookupProcess(pid uint32) (name string, exePath string) {
 // supplied (for example, by unit tests).
 func ResolveCallerDetails(c CallerInfo) CallerInfo {
 	if c.PID != 0 && c.ProcessName == "" && c.ExecutablePath == "" {
-		c.ProcessName, c.ExecutablePath, c.Parents, c.AncestryVerified = LookupProcessLineage(c.PID, 4)
+		c.ProcessName, c.ExecutablePath, c.Parents, c.AncestryVerified = LookupProcessLineage(c.PID, maxCallerParents)
 	}
 	return c
 }
@@ -49,10 +49,17 @@ func LookupProcessLineage(pid uint32, maxDepth int) (name string, exePath string
 		return name, exePath, nil, false
 	}
 
+	parents = parentProcesses(pid, childCreated, maxDepth, parentMap, lookupProcessInfo)
+	return name, exePath, parents, len(parents) > 0
+}
+
+func parentProcesses(pid uint32, childCreated int64, maxDepth int, parentMap map[uint32]uint32,
+	lookup func(uint32) (string, string, int64)) []ProcessInfo {
+	var parents []ProcessInfo
 	seen := map[uint32]struct{}{pid: {}}
 	cur := pid
 	curCreated := childCreated
-	for depth := 0; depth < maxDepth; depth++ {
+	for range min(maxDepth, maxCallerParents) {
 		ppid, ok := parentMap[cur]
 		if !ok || ppid == 0 {
 			break
@@ -62,25 +69,20 @@ func LookupProcessLineage(pid uint32, maxDepth int) (name string, exePath string
 		}
 		seen[ppid] = struct{}{}
 
-		pName, pPath, pCreated := lookupProcessInfo(ppid)
+		pName, _, pCreated := lookup(ppid)
 		// Require verified creation timestamps on both child and parent so
 		// recycled PIDs or inaccessible processes are not misattributed.
 		if pCreated == 0 || pCreated > curCreated {
 			break
 		}
-		if pName == "" && pPath == "" {
+		if pName == "" {
 			break
 		}
-		parents = append(parents, ProcessInfo{
-			PID:            ppid,
-			Name:           pName,
-			ExecutablePath: pPath,
-		})
-		ancestryVerified = true
+		parents = append(parents, ProcessInfo{PID: ppid, Name: pName})
 		cur = ppid
 		curCreated = pCreated
 	}
-	return name, exePath, parents, ancestryVerified
+	return parents
 }
 
 func lookupProcessInfo(pid uint32) (name string, exePath string, created int64) {

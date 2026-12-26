@@ -64,23 +64,6 @@ func NewAuditLoggerWithLimits(dir string, enabled bool, maxBytes int64, maxBacku
 	}
 }
 
-func (a *AuditLogger) SetEnabled(enabled bool) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.enabled = enabled
-	if !enabled && a.file != nil {
-		_ = a.file.Close()
-		a.file = nil
-		a.size = 0
-	}
-}
-
-func (a *AuditLogger) Enabled() bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.enabled
-}
-
 func (a *AuditLogger) Path() string {
 	return filepath.Join(a.dir, AuditFileName)
 }
@@ -104,6 +87,10 @@ func (a *AuditLogger) LogAudit(evt backend.AuditEvent) {
 		return
 	}
 	line = append(line, '\n')
+	if int64(len(line)) > a.maxBytes {
+		a.reportErrorLocked("write audit log", errors.New("audit entry exceeds file size limit"))
+		return
+	}
 
 	if err := a.ensureOpenLocked(); err != nil {
 		a.reportErrorLocked("open audit log", err)
@@ -116,16 +103,16 @@ func (a *AuditLogger) LogAudit(evt backend.AuditEvent) {
 		}
 	}
 	n, err := a.file.Write(line)
+	a.size += int64(n)
 	if err != nil {
 		a.reportErrorLocked("write audit log", err)
-		return
 	}
-	a.size += int64(n)
 }
 
 func (a *AuditLogger) Close() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.enabled = false
 	if a.file == nil {
 		return nil
 	}
@@ -146,12 +133,13 @@ func (a *AuditLogger) ensureOpenLocked() error {
 	if err != nil {
 		return err
 	}
-	var size int64
-	if info, statErr := f.Stat(); statErr == nil {
-		size = info.Size()
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return err
 	}
 	a.file = f
-	a.size = size
+	a.size = info.Size()
 	return nil
 }
 
@@ -171,6 +159,20 @@ func (a *AuditLogger) rotateLocked() error {
 			return err
 		}
 		return a.ensureOpenLocked()
+	}
+	// os.Remove can delete an empty directory. Check the whole backup chain
+	// before removing the oldest file or moving any existing backups.
+	for i := 1; i <= a.maxBackups; i++ {
+		info, err := os.Lstat(fmt.Sprintf("%s.%d", base, i))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return errors.New("audit backup must be a regular file")
+		}
 	}
 	oldest := fmt.Sprintf("%s.%d", base, a.maxBackups)
 	if err := os.Remove(oldest); err != nil && !errors.Is(err, os.ErrNotExist) {

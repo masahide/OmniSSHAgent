@@ -55,7 +55,6 @@ type Backend struct {
 	alwaysConfirm   bool
 	confirmTimeout  time.Duration
 	defaultLifetime time.Duration
-	auditLog        bool
 	now             func() time.Time
 
 	mu                 sync.Mutex
@@ -96,11 +95,12 @@ func NewWithOptions(opts Options) (*Backend, error) {
 		keyring:      extended,
 		lifecycleCtx: baseCtx,
 		confirmer:    opts.Confirmer,
-		auditor:      opts.Auditor,
-		auditLog:     opts.AuditLog,
 		now:          nowFn,
 		meta:         make(map[string]keyRecord),
 		confirmSem:   make(chan struct{}, 1),
+	}
+	if opts.AuditLog {
+		b.auditor = opts.Auditor
 	}
 	b.UpdatePolicy(backend.PolicyConfig{
 		AlwaysConfirm:   opts.AlwaysConfirm,
@@ -300,61 +300,81 @@ func (b *Backend) signWithCaller(key ssh.PublicKey, data []byte, flags agent.Sig
 		return nil, errors.New("agent: public key is nil")
 	}
 
-	action := backend.ParseSignData(data)
-	newAuditBase := func(c backend.CallerInfo) backend.AuditEvent {
-		return backend.AuditEvent{
-			KeyType:                key.Type(),
-			Fingerprint:            ssh.FingerprintSHA256(key),
-			ActionKind:             action.Kind,
-			ActionCategory:         backend.ClassifySSHSigNamespace(action.Namespace),
-			ActionHostBound:        action.HostBound,
-			Transport:              c.Transport,
-			CallerPID:              c.PID,
-			CallerPIDSource:        c.PIDSource,
-			CallerProcess:          c.ProcessName,
-			CallerExecutable:       c.ExecutablePath,
-			CallerAncestryVerified: c.AncestryVerified,
-			CallerParents:          c.Parents,
-		}
+	// Resolve request details only for a prompt or an enabled audit log.
+	// The deferred write runs after releasing the keyring and confirmation slot.
+	var action backend.ActionInfo
+	var audit backend.AuditEvent
+	var confirmStart, confirmEnd time.Time
+	if b.auditor != nil {
+		audit.Outcome = backend.AuditError
+		defer func() {
+			audit.Timestamp = b.now().UTC()
+			if !confirmStart.IsZero() {
+				if confirmEnd.IsZero() {
+					confirmEnd = audit.Timestamp
+				}
+				audit.ConfirmDurationMs = max(0, confirmEnd.Sub(confirmStart).Milliseconds())
+			}
+			if action.Kind == "" {
+				action = backend.ParseSignData(data)
+				caller = backend.ResolveCallerDetails(caller)
+			}
+			if audit.Fingerprint == "" {
+				audit.Fingerprint = ssh.FingerprintSHA256(key)
+			}
+			audit.ActionKind = action.Kind
+			audit.ActionCategory = backend.ClassifySSHSigNamespace(action.Namespace)
+			audit.ActionHostBound = action.HostBound
+			audit.Transport = caller.Transport
+			audit.CallerPID = caller.PID
+			audit.CallerPIDSource = caller.PIDSource
+			audit.CallerProcess = caller.ProcessName
+			audit.CallerAncestryVerified = caller.AncestryVerified
+			audit.CallerParents = caller.Parents
+			b.auditor.LogAudit(audit)
+		}()
 	}
 
 	if err := b.lifecycleCtx.Err(); err != nil {
-		b.emitAuditForCaller(newAuditBase, caller, backend.AuditCanceled, false, 0)
+		audit.Outcome = backend.AuditCanceled
 		return nil, fmt.Errorf("agent shutting down: %w", err)
 	}
 
 	b.mu.Lock()
 	if b.locked {
 		b.mu.Unlock()
-		b.emitAuditForCaller(newAuditBase, caller, backend.AuditLocked, false, 0)
+		audit.Outcome = backend.AuditLocked
 		return nil, errors.New("agent: locked")
 	}
 
 	now := b.now()
 	wantedBlob := key.Marshal()
 	rec, hasMeta := b.meta[string(wantedBlob)]
+	if hasMeta && b.auditor != nil {
+		// The stored key type comes from the parsed public key.
+		audit.KeyType = rec.pub.Type()
+		audit.Fingerprint = rec.fingerprint
+	}
 	if hasMeta && isExpired(rec, now) {
 		b.pruneExpiredLocked(now)
 		b.mu.Unlock()
-		b.emitAuditForCaller(newAuditBase, caller, backend.AuditExpired, false, 0)
+		audit.Outcome = backend.AuditExpired
 		return nil, errors.New("agent: key expired")
 	}
 
 	activeKey, err := b.findActiveKeyLocked(key, now)
 	if err != nil {
 		b.mu.Unlock()
-		b.emitAuditForCaller(newAuditBase, caller, backend.AuditError, false, 0)
 		return nil, err
 	}
 	if activeKey == nil {
 		b.mu.Unlock()
-		b.emitAuditForCaller(newAuditBase, caller, backend.AuditKeyNotFound, false, 0)
+		audit.Outcome = backend.AuditKeyNotFound
 		return nil, errors.New("agent: key not found")
 	}
 	// Fail closed if a key exists in the keyring without policy metadata.
 	if !hasMeta {
 		b.mu.Unlock()
-		b.emitAuditForCaller(newAuditBase, caller, backend.AuditError, false, 0)
 		return nil, errors.New("agent: key metadata missing")
 	}
 
@@ -362,10 +382,8 @@ func (b *Backend) signWithCaller(key ssh.PublicKey, data []byte, flags agent.Sig
 	if !needConfirm {
 		sig, signErr := b.signWithKeyringLocked(key, data, flags)
 		b.mu.Unlock()
-		if signErr != nil {
-			b.emitAuditForCaller(newAuditBase, caller, backend.AuditError, false, 0)
-		} else {
-			b.emitAuditForCaller(newAuditBase, caller, backend.AuditAutoAllowed, false, 0)
+		if signErr == nil {
+			audit.Outcome = backend.AuditAutoAllowed
 		}
 		return sig, signErr
 	}
@@ -375,14 +393,17 @@ func (b *Backend) signWithCaller(key ssh.PublicKey, data []byte, flags agent.Sig
 	confirmTimeout := b.confirmTimeout
 	b.mu.Unlock()
 
+	audit.ConfirmRequired = true
 	if b.confirmer == nil {
-		b.emitAuditForCaller(newAuditBase, caller, backend.AuditDenied, true, 0)
+		audit.Outcome = backend.AuditDenied
 		return nil, ErrConfirmDenied
 	}
 
 	// Start the overall deadline on request arrival so queued requests cannot
 	// accumulate unbounded waits, and acquire the confirmation slot with ctx.
-	confirmStart := b.now()
+	if b.auditor != nil {
+		confirmStart = b.now()
+	}
 	ctx, cancel := context.WithTimeout(b.lifecycleCtx, confirmTimeout)
 	defer cancel()
 
@@ -390,7 +411,7 @@ func (b *Backend) signWithCaller(key ssh.PublicKey, data []byte, flags agent.Sig
 	case b.confirmSem <- struct{}{}:
 		defer func() { <-b.confirmSem }()
 	case <-ctx.Done():
-		b.emitAuditForCaller(newAuditBase, caller, outcomeFromContextErr(ctx.Err()), true, b.now().Sub(confirmStart))
+		audit.Outcome = outcomeFromConfirmErr(ctx.Err())
 		return nil, fmt.Errorf("signature confirmation failed: %w", ctx.Err())
 	}
 
@@ -400,14 +421,14 @@ func (b *Backend) signWithCaller(key ssh.PublicKey, data []byte, flags agent.Sig
 	b.mu.Lock()
 	if outcome, err := b.verifyKeyStateLocked(key, wantedBlob, expectedGen, expectedLockEpoch); err != nil {
 		b.mu.Unlock()
-		b.emitAuditForCaller(newAuditBase, caller, outcome, true, b.now().Sub(confirmStart))
+		audit.Outcome = outcome
 		return nil, err
 	}
 	latestTimeout := b.confirmTimeout
 	remaining := time.Until(deadlineOrNow(ctx, b.now()))
 	if remaining <= 0 {
 		b.mu.Unlock()
-		b.emitAuditForCaller(newAuditBase, caller, backend.AuditTimeout, true, b.now().Sub(confirmStart))
+		audit.Outcome = backend.AuditTimeout
 		return nil, fmt.Errorf("signature confirmation failed: %w", context.DeadlineExceeded)
 	}
 	var promptCtx context.Context
@@ -427,82 +448,53 @@ func (b *Backend) signWithCaller(key ssh.PublicKey, data []byte, flags agent.Sig
 		b.mu.Unlock()
 	}()
 
-	resolvedCaller := backend.ResolveCallerDetails(caller)
+	caller = backend.ResolveCallerDetails(caller)
+	action = backend.ParseSignData(data)
 	req := backend.ConfirmRequest{
 		Key:         activeKey,
 		Fingerprint: ssh.FingerprintSHA256(activeKey),
-		Caller:      resolvedCaller,
+		Caller:      caller,
 		Action:      action,
 		Timeout:     remaining,
 	}
 	allowed, confirmErr := b.confirmer.Confirm(promptCtx, req)
-	confirmElapsed := b.now().Sub(confirmStart)
+	if b.auditor != nil {
+		confirmEnd = b.now()
+	}
 	if err := promptCtx.Err(); err != nil {
-		b.emitAuditForCaller(newAuditBase, resolvedCaller, outcomeFromContextErr(err), true, confirmElapsed)
+		audit.Outcome = outcomeFromConfirmErr(err)
 		return nil, fmt.Errorf("signature confirmation failed: %w", err)
 	}
 	if confirmErr != nil {
-		b.emitAuditForCaller(newAuditBase, resolvedCaller, outcomeFromConfirmErr(confirmErr), true, confirmElapsed)
+		audit.Outcome = outcomeFromConfirmErr(confirmErr)
 		return nil, fmt.Errorf("signature confirmation failed: %w", confirmErr)
 	}
 	if !allowed {
-		b.emitAuditForCaller(newAuditBase, resolvedCaller, backend.AuditDenied, true, confirmElapsed)
+		audit.Outcome = backend.AuditDenied
 		return nil, ErrConfirmDenied
 	}
 
 	// Re-acquire lock and verify lifecycle, lock epoch, key presence, expiry, and generation.
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	if err := b.lifecycleCtx.Err(); err != nil {
-		b.mu.Unlock()
-		b.emitAuditForCaller(newAuditBase, resolvedCaller, backend.AuditCanceled, true, confirmElapsed)
+		audit.Outcome = backend.AuditCanceled
 		return nil, fmt.Errorf("agent shutting down: %w", err)
 	}
 	if err := promptCtx.Err(); err != nil {
-		b.mu.Unlock()
-		b.emitAuditForCaller(newAuditBase, resolvedCaller, outcomeFromContextErr(err), true, confirmElapsed)
+		audit.Outcome = outcomeFromConfirmErr(err)
 		return nil, fmt.Errorf("signature confirmation failed: %w", err)
 	}
 	if outcome, err := b.verifyKeyStateLocked(key, wantedBlob, expectedGen, expectedLockEpoch); err != nil {
-		b.mu.Unlock()
-		b.emitAuditForCaller(newAuditBase, resolvedCaller, outcome, true, confirmElapsed)
+		audit.Outcome = outcome
 		return nil, err
 	}
 	sig, signErr := b.signWithKeyringLocked(key, data, flags)
-	b.mu.Unlock()
 	if signErr != nil {
-		b.emitAuditForCaller(newAuditBase, resolvedCaller, backend.AuditError, true, confirmElapsed)
 		return nil, signErr
 	}
-	b.emitAuditForCaller(newAuditBase, resolvedCaller, backend.AuditAllowed, true, confirmElapsed)
+	audit.Outcome = backend.AuditAllowed
 	return sig, nil
-}
-
-func (b *Backend) emitAuditForCaller(build func(backend.CallerInfo) backend.AuditEvent, caller backend.CallerInfo, outcome backend.AuditOutcome, confirmRequired bool, confirmDuration time.Duration) {
-	b.mu.Lock()
-	enabled := b.auditLog
-	auditor := b.auditor
-	b.mu.Unlock()
-	if !enabled || auditor == nil {
-		return
-	}
-	evt := build(backend.ResolveCallerDetails(caller))
-	evt.Timestamp = b.now().UTC()
-	evt.Outcome = outcome
-	evt.ConfirmRequired = confirmRequired
-	if confirmDuration > 0 {
-		evt.ConfirmDurationMs = confirmDuration.Milliseconds()
-	}
-	auditor.LogAudit(evt)
-}
-
-func outcomeFromContextErr(err error) backend.AuditOutcome {
-	if errors.Is(err, context.DeadlineExceeded) {
-		return backend.AuditTimeout
-	}
-	if errors.Is(err, context.Canceled) {
-		return backend.AuditCanceled
-	}
-	return backend.AuditError
 }
 
 func outcomeFromConfirmErr(err error) backend.AuditOutcome {

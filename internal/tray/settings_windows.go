@@ -245,7 +245,7 @@ func (d *settingsDialog) createControls() error {
 	if d.defaultLifetime, err = d.child("Edit", "", esAutoHScroll|wsTabStop, wsExClientEdge, editX+m.s(168), backendTop+m.s(130), m.s(80), editH, idDefaultLifetime); err != nil {
 		return err
 	}
-	if d.auditLog, err = d.child("Button", "Log key usage to audit.jsonl (metadata only)", bsAutoCheckBox|wsTabStop, 0, innerX, backendTop+m.s(160), innerW, checkH, idAuditLog); err != nil {
+	if d.auditLog, err = d.child("Button", "Log signing metadata to audit.jsonl (requires restart)", bsAutoCheckBox|wsTabStop, 0, innerX, backendTop+m.s(160), innerW, checkH, idAuditLog); err != nil {
 		return err
 	}
 	if d.backendNote, err = d.child("Static", "", 0, 0, innerX, backendTop+m.s(186), innerW, m.s(48), idBackendNote); err != nil {

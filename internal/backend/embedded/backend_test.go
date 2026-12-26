@@ -730,6 +730,50 @@ func TestUpdatePolicyQueuedConfirmTimeout(t *testing.T) {
 	}
 }
 
+func TestAuditAfterLivePolicyChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var b *Backend
+		var events []backend.AuditEvent
+		auditor := backend.AuditorFunc(func(e backend.AuditEvent) {
+			if !b.mu.TryLock() {
+				t.Fatal("audit write held the keyring lock")
+			}
+			b.mu.Unlock()
+			if len(b.confirmSem) != 0 {
+				t.Fatal("audit write held the confirmation slot")
+			}
+			events = append(events, e)
+		})
+		var err error
+		b, err = NewWithOptions(Options{
+			AuditLog: true,
+			Auditor:  auditor,
+			Confirmer: backend.ConfirmerFunc(func(context.Context, backend.ConfirmRequest) (bool, error) {
+				time.Sleep(25 * time.Millisecond)
+				return true, nil
+			}),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub, priv := newKey(t)
+		if err := b.Add(agent.AddedKey{PrivateKey: priv}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.Sign(pub, nil); err != nil {
+			t.Fatal(err)
+		}
+		b.UpdatePolicy(backend.PolicyConfig{AlwaysConfirm: true, ConfirmTimeout: time.Second})
+		if _, err := b.Sign(pub, nil); err != nil {
+			t.Fatal(err)
+		}
+		if len(events) != 2 || events[0].Outcome != backend.AuditAutoAllowed || events[0].ConfirmRequired ||
+			events[1].Outcome != backend.AuditAllowed || !events[1].ConfirmRequired || events[1].ConfirmDurationMs != 25 {
+			t.Fatal("audit events do not reflect the running policy")
+		}
+	})
+}
+
 func TestAuditLoggingDisabledAndOutcomes(t *testing.T) {
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 	var clockMu sync.Mutex

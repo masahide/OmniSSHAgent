@@ -195,7 +195,7 @@ func Validate(cfg Config, configPath, logDirectory, userProfile string) (Runtime
 		AlwaysConfirm:         cfg.Backend.AlwaysConfirm,
 		ConfirmTimeout:        confirmTimeout,
 		DefaultLifetime:       defaultLifetime,
-		AuditLog:              cfg.Backend.AuditLog,
+		AuditLog:              cfg.Backend.Type == BackendEmbedded && cfg.Backend.AuditLog,
 		CygwinPath:            filepath.Clean(cygwinPath),
 		PageantEnabled:        cfg.Interfaces.Pageant.Enabled,
 		CygwinEnabled:         cfg.Interfaces.Cygwin.Enabled,

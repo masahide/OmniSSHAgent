@@ -57,22 +57,8 @@ level = "info"
   mode only) sets a fallback key TTL when a key is added without an explicit
   lifetime. Explicit per-key lifetimes always take precedence (this is a
   fallback, not a maximum cap).
-- `backend.audit_log` (optional, default `false`, `embedded` mode only) writes
-  metadata-only signing audit events as JSON Lines to
-  `%LOCALAPPDATA%\OmniSSHAgent\logs\audit.jsonl` (size-rotated at 5 MiB with up
-  to 3 backups). The file is created and enforced with a protected Windows DACL
-  granting access only to `SYSTEM` and the current Windows user; if protection
-  or rotation fails, audit writes fail closed and emit a rate-limited warning.
-  Recorded fields are strictly bounded to timestamp, outcome, key algorithm and
-  SHA-256 fingerprint, inferred action kind (`ssh-auth`/`sshsig`/`unknown`) and
-  allowlisted category (`git`/`file`/`other`), transport, caller PID + source
-  (`openssh_pipe_os` vs. `pageant_window_unverified`), executable path, and
-  timestamp-verified contextual parent lineage. SSH usernames, arbitrary
-  namespaces, key comments, raw payloads, signatures, private keys, passphrases,
-  and process command lines are never written. Note that parent-process lineage
-  is contextual evidence (Windows allows explicit parent PID spoofing by
-  same-user processes), and a same-user process can modify or delete local log
-  files.
+- `backend.audit_log` (optional, default `false`, `embedded` mode only) enables
+  the [signing audit log](#signing-audit-log) after restart.
 - Note on downgrading: older OmniSSHAgent releases reject unknown `config.toml`
   fields, so embedded-only fields (`always_confirm`, `confirm_timeout`,
   `default_lifetime`, `audit_log`) are omitted from the default
@@ -140,7 +126,38 @@ stop or disable the Windows OpenSSH Authentication Agent. If another agent owns
 the pipe, the OpenSSH interface reports a startup failure and the application
 state becomes **Degraded** while unrelated enabled interfaces continue.
 
-Diagnostic commands:
+### Signing audit log
+
+Set `audit_log = true` under `[backend]` or use **Log signing metadata to
+audit.jsonl** in **Settings**. Restart OmniSSHAgent after turning logging on
+or off. Restarting clears the embedded keyring. Turning logging off leaves
+existing logs in place.
+
+The first recorded request creates `%LOCALAPPDATA%\OmniSSHAgent\logs\audit.jsonl`.
+Each line is one JSON object. The active file rotates at 5 MiB and keeps up
+to three backups (`.1` through `.3`). The Windows access list grants access
+only to the current user and `SYSTEM`. If the file cannot be protected or
+rotated, the agent skips the entry and logs a warning at most once a minute.
+An audit failure does not change the signing decision.
+
+Each entry includes the UTC time, outcome, SHA-256 key fingerprint and
+whether confirmation was required. When available it also includes the key
+algorithm, confirmation duration, interface, process name and PID, and up to
+four parent process names and PIDs. The inferred action is `ssh-auth`,
+`sshsig` or `unknown`. SSH authentication can be marked host-bound. SSHSIG
+namespaces are reduced to `git`, `file` or `other`.
+
+Windows supplies the OpenSSH pipe client PID. A Pageant window PID is
+unverified, and the Cygwin interface supplies no caller PID. A parent is
+listed only when its creation time can be checked against its child's.
+Treat this as context. It does not prove who requested a signature, and a
+process running as the same user can modify or delete the log.
+
+The confirmation dialog can show the caller's executable path. The audit
+file excludes paths, command lines, SSH usernames, key comments, arbitrary
+namespaces, request data, signatures, private keys and passphrases.
+
+## Diagnostics
 
 ```powershell
 OmniSSHAgent-console.exe version
