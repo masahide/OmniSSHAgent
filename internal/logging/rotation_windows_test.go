@@ -154,10 +154,15 @@ func TestAuditRotationRejectsChangedActiveOnReopen(t *testing.T) {
 					t.Fatal(err)
 				}
 				before = access()
-				var err error
-				rejected, err = os.Stat(path)
+				// File.Stat captures the ID now. A path-based Stat can
+				// defer looking it up until SameFile runs after the retry.
+				f, err := os.Open(path)
 				if err != nil {
 					t.Fatal(err)
+				}
+				rejected, err = f.Stat()
+				if closeErr := f.Close(); err != nil || closeErr != nil {
+					t.Fatalf("stat or close failed: %v, %v", err, closeErr)
 				}
 				return reopenAuditFile(path, created)
 			}
