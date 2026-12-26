@@ -127,11 +127,28 @@ func (a *AuditLogger) LogAudit(evt backend.AuditEvent) {
 	a.needsNewline = false
 }
 
+var errIncompleteAuditRotation = errors.New("audit rotation incomplete at shutdown. Close log viewers and set aside unrelated files. " +
+	"Before restarting, preserve audit.jsonl.rotating separately if present")
+
 func (a *AuditLogger) Close() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.enabled = false
-	return errors.Join(a.closeFileLocked(), a.closeHandoffLocked())
+
+	// A viewer may have gone away since the last event. Only this session
+	// has the identity of the new log and the handle for the staged backup.
+	var rotationErr error
+	if a.pending != nil {
+		if err := a.finishRotationLocked(); err != nil {
+			rotationErr = errors.Join(errIncompleteAuditRotation, err)
+			// A rate-limited event warning may already have been emitted.
+			// Report unresolved shutdown once, without file or event details.
+			if a.errLogger != nil {
+				a.errLogger.Error(errIncompleteAuditRotation.Error())
+			}
+		}
+	}
+	return errors.Join(rotationErr, a.closeFileLocked(), a.closeHandoffLocked())
 }
 
 func (a *AuditLogger) closeFileLocked() error {

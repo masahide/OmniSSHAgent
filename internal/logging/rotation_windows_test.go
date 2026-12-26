@@ -245,9 +245,13 @@ func TestAuditRotationOccupiedBeforeCreation(t *testing.T) {
 				return
 			}
 
-			// Closing a paused logger must release the staged file intact.
-			if err := log.Close(); err != nil {
-				t.Fatal(err)
+			// Closing a paused logger must report the occupied name and
+			// release the staged file intact.
+			if err := log.Close(); !errors.Is(err, errIncompleteAuditRotation) {
+				t.Fatalf("expected incomplete rotation, got %v", err)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != marker {
+				t.Fatal("shutdown changed a file that blocked creation")
 			}
 			checkGenerationIDs(t, path+".rotating", 1)
 			if err := os.Rename(path+".rotating", path+".saved"); err != nil {
