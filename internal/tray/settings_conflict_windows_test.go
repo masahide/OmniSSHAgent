@@ -271,6 +271,111 @@ func TestSettingsConflictSavedPolicy(t *testing.T) {
 	}
 }
 
+// A valid snapshot can agree with the running agent while the user's
+// draft is invalid. A later editor save can match the deferred draft.
+func TestSettingsDeferredPolicyNotice(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		running     bool
+		logEdit     bool
+		priorCopy   bool
+		outstanding bool
+	}{
+		{name: "enable"},
+		{name: "disable", running: true},
+		{name: "enable with log", logEdit: true},
+		{name: "disable with log", running: true, logEdit: true},
+		{name: "previous recovery", priorCopy: true},
+		{name: "enable still outstanding", outstanding: true},
+		{name: "disable still outstanding", running: true, outstanding: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var registered bool
+			d, b := hiddenSettings(t, &registered)
+			if tc.running {
+				setChecked(d.alwaysConfirm, true)
+				submitSettings(t, d, idApply, 0)
+			}
+			path := d.tray.configPath
+			saved, err := config.Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var oldPath string
+			if tc.priorCopy {
+				setWindowText(d.confirmTimeout, "47s")
+				oldPath = retainSettingsCopy(t, d)
+				saveEditedSettings(t, path, saved)
+			}
+			before, updates := d.tray.running, b.updates
+			setChecked(d.alwaysConfirm, !tc.running)
+			if tc.logEdit {
+				comboSelect(d.logLevel, 0)
+			}
+			draft := d.values()
+			editor := conflictBeforeSave(t, d, 2, nil)
+			release := blockConflictRefresh(t, d, editor)
+			first := submitSettings(t, d, idApply, mbIconError)
+			if !errors.Is(first, config.ErrConfigChanged) || editor.attempts != 2 || d.conflictDraft == nil || d.tray.policyRecovery != oldPath {
+				t.Fatalf("missing deferred comparison: %v", first)
+			}
+			release()
+
+			setWindowText(d.confirmTimeout, "0s")
+			invalid := submitSettings(t, d, idApply, mbIconError)
+			if !strings.Contains(invalid.Error(), "backend.confirm_timeout") || d.conflictDraft == nil ||
+				d.tray.policyPending || d.tray.policyRecovery != "" || d.policyNotice != "" {
+				t.Fatalf("agreement must clear the warning but keep the draft: %v", invalid)
+			}
+			setWindowText(d.confirmTimeout, draft.ConfirmTimeout)
+			if tc.outstanding {
+				submitSettings(t, d, idApply, 0)
+				submitSettings(t, d, idApply, 0)
+				if editor.attempts != 3 || b.updates != updates+1 || d.tray.running.AlwaysConfirm == tc.running || d.tray.policyPending {
+					t.Fatal("outstanding edit was not applied exactly once")
+				}
+				checkKeyGuard(t, d, nil)
+				return
+			}
+
+			saved.Backend.AlwaysConfirm = !tc.running
+			data := saveEditedSettings(t, path, saved)
+			want := "on in config.toml and off in the running agent"
+			if tc.running {
+				want = "off in config.toml and on in the running agent"
+			}
+			checkWarning := func(command uintptr) {
+				t.Helper()
+				warning := submitSettings(t, d, command, mbIconWarning)
+				if !strings.Contains(warning.Error(), want) || strings.Contains(warning.Error(), "recovery copy") ||
+					d.tray.policyRecovery != "" {
+					t.Fatalf("missing difference or obsolete recovery path: %v", warning)
+				}
+			}
+			checkWarning(idOK)
+			countWrites := d.saveWithRollback
+			d = reopenSettings(t, d)
+			d.saveWithRollback = countWrites
+			if !strings.Contains(windowText(d.backendNote), want) || isChecked(d.alwaysConfirm) == tc.running {
+				t.Fatal("reopened dialog lost the inactive signing warning")
+			}
+			checkKeyGuard(t, d, errSavedTarget)
+			checkWarning(idApply)
+			writes := 2
+			if tc.logEdit {
+				writes++
+				saved.Logging.Level = "debug"
+			} else if current, err := os.ReadFile(path); err != nil || !bytes.Equal(current, data) {
+				t.Fatal("unchanged retry rewrote editor bytes")
+			}
+			if got, err := config.Load(path); err != nil || got != saved || editor.attempts != writes ||
+				b.updates != updates || d.tray.running != before {
+				t.Fatal("retry changed the saved or running policy or repeated a write")
+			}
+		})
+	}
+}
+
 func TestSettingsConflictLogRepair(t *testing.T) {
 	for _, running := range []bool{false, true} {
 		for _, tc := range []struct {

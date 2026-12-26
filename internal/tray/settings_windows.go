@@ -675,6 +675,12 @@ func (d *settingsDialog) applyEdits(canRetry bool) error {
 		return d.snapshotFailure(snapshot.Config, true, err)
 	}
 	baseline := d.reconciledBaseline(snapshot.Config.Backend)
+	if baseline != d.loaded {
+		// An earlier invalid attempt can clear the warning while leaving the
+		// draft unresolved. The editor has now saved a requested policy field.
+		// Compare it with the running agent again, even on an unchanged OK.
+		d.tray.policyPending = true
+	}
 	cfg, edits := v.mergeInto(snapshot.Config, &baseline)
 	rt, err := config.Validate(cfg, path, "", os.Getenv("USERPROFILE"))
 	if err != nil {
