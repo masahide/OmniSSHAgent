@@ -247,3 +247,72 @@ func TestSettingsSnapshotErrorWithoutNotice(t *testing.T) {
 		t.Fatalf("ordinary read error changed the draft or started a notice: %v", err)
 	}
 }
+
+func TestSettingsPendingBackendConflict(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		attempt int
+		invalid bool
+	}{
+		{"first switch", 1, false},
+		{"final switch", 2, false},
+		{"first unsupported", 1, true},
+		{"final unsupported", 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var registered bool
+			d, b := hiddenSettings(t, &registered)
+			path := d.tray.configPath
+			original, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			running := d.tray.running
+			setChecked(d.alwaysConfirm, true)
+			recovery := retainSettingsCopy(t, d)
+			if !strings.Contains(windowText(d.backendNote), "on in config.toml") {
+				t.Fatal("missing initial confirmation notice")
+			}
+
+			setWindowText(d.confirmTimeout, "23s")
+			setChecked(d.autoStart, true)
+			setAutoStartEnabled = func(bool) error { t.Fatal("unexpected registration change"); return nil }
+			draft, baseline := d.values(), d.loaded
+			editor := conflictBeforeSave(t, d, tc.attempt, func(latest *config.Config) {
+				latest.Backend = config.Default().Backend
+				if tc.invalid {
+					latest.Backend.Type = "unsupported"
+				}
+			})
+			want, guard := "saved backend differs", errSavedTarget
+			if tc.invalid {
+				want, guard = "could not be verified. Always confirm is off in the running agent", errInvalidTarget
+			}
+			for _, command := range []uintptr{idApply, idOK} {
+				err := submitSettings(t, d, command, mbIconError)
+				// Only the exhausted retry returns the pre-installation conflict.
+				if errors.Is(err, config.ErrConfigChanged) != (tc.attempt == 2 && command == idApply) ||
+					!strings.Contains(err.Error(), "backend changed") || !strings.Contains(err.Error(), "embedded confirmation") {
+					t.Fatalf("missing or unexpected conflict details: %v", err)
+				}
+				for _, message := range []string{err.Error(), windowText(d.backendNote)} {
+					if !strings.Contains(message, want) || strings.Contains(message, "on in config.toml") {
+						t.Errorf("incorrect backend notice: %s", message)
+					}
+				}
+				if d.hwnd == 0 || d.values() != draft || d.loaded != baseline || !d.tray.policyPending || d.tray.policyRecovery != recovery {
+					t.Fatal("backend change lost the draft, baseline or recovery path")
+				}
+				if editor.attempts != tc.attempt || registered || b.updates != 0 || d.tray.running != running {
+					t.Fatal("backend change repeated a write or changed live settings")
+				}
+				for file, expected := range map[string][]byte{path: editor.data, recovery: original} {
+					if got, err := os.ReadFile(file); err != nil || !bytes.Equal(got, expected) {
+						t.Fatal("backend change modified the editor's file or recovery copy")
+					}
+				}
+				checkKeyGuard(t, d, guard)
+			}
+		})
+	}
+}

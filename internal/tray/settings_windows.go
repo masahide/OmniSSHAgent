@@ -745,7 +745,7 @@ func (d *settingsDialog) reviewConflict(conflict error, v settingsValues, reques
 	latest, readErr := config.Load(d.tray.configPath)
 	if readErr == nil {
 		if err := v.checkBackendChange(latest, d.loaded); err != nil {
-			return errors.Join(conflict, err)
+			return d.snapshotFailure(latest, true, errors.Join(conflict, err))
 		}
 	}
 	if edits != (policyEdits{}) {
