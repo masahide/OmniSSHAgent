@@ -435,11 +435,23 @@ func (d *settingsDialog) displaySettings(cfg config.Config, enabled bool) {
 	d.loaded = d.values()
 }
 
-// A late save conflict can leave the installed signing policy inactive.
+// An explicit edit can be saved without reaching the running agent.
+// A failed rollback does not necessarily leave a displaced file.
+func (t *Tray) markPolicyPending(edits policyEdits, installed *config.InstalledError) {
+	if edits == (policyEdits{}) {
+		return
+	}
+	t.policyPending = true
+	t.policyRecovery = ""
+	if installed != nil {
+		t.policyRecovery = installed.RecoveryPath
+	}
+}
+
 // Compare the actual saved and running targets again on every refresh.
 // Changing unrelated controls must never activate a file-only edit.
 func (t *Tray) policyNotice(cfg config.Config) string {
-	if t.policyRecovery == "" {
+	if !t.policyPending {
 		return ""
 	}
 	t.mu.Lock()
@@ -450,6 +462,7 @@ func (t *Tray) policyNotice(cfg config.Config) string {
 	case err != nil:
 		return "The saved signing policy could not be verified."
 	case sameKeyTarget(running, saved):
+		t.policyPending = false
 		t.policyRecovery = ""
 		return ""
 	case running.BackendType != saved.BackendType:
@@ -511,7 +524,7 @@ func (d *settingsDialog) updateBackendControls() {
 		note = embeddedBackendNote
 	}
 	if d.policyNotice != "" {
-		note = d.policyNotice + "\r\nReview both files. Restarting clears loaded keys."
+		note = d.policyNotice + "\r\nReview config.toml. Restarting clears loaded keys."
 	}
 	setWindowText(d.backendNote, note)
 }
@@ -568,6 +581,16 @@ type pendingPolicyWarning struct{ message string }
 
 func (w *pendingPolicyWarning) Error() string { return w.message }
 
+func (t *Tray) policyGuidance() string {
+	review := "Review config.toml."
+	if path := t.policyRecovery; path != "" {
+		if file, err := os.Lstat(path); err == nil && file.Mode().IsRegular() {
+			review = "Compare config.toml with the recovery copy at " + path
+		}
+	}
+	return review + "\n\nTo use the reviewed file, restart OmniSSHAgent. Restarting clears loaded keys."
+}
+
 func (d *settingsDialog) applyChanges() error {
 	err := d.applyOnce()
 	// The file changed before installation. Merge and validate once more
@@ -578,7 +601,7 @@ func (d *settingsDialog) applyChanges() error {
 	if d.policyNotice != "" {
 		var refreshed *settingsRefreshWarning
 		if errors.As(err, &refreshed) {
-			refreshed.message += "\n\n" + d.policyNotice + " Review the recovery copy at " + d.tray.policyRecovery
+			refreshed.message += "\n\n" + d.policyNotice + "\n\n" + d.tray.policyGuidance()
 		}
 		if err != nil {
 			return err
@@ -587,9 +610,7 @@ func (d *settingsDialog) applyChanges() error {
 		if d.loaded.AutoStart {
 			registration = "on"
 		}
-		return &pendingPolicyWarning{fmt.Sprintf("%s Start with Windows is %s.\n\n"+
-			"Compare config.toml with the recovery copy below. To use the reviewed file, restart OmniSSHAgent. "+
-			"Restarting clears loaded keys.\n\n%s", d.policyNotice, registration, d.tray.policyRecovery)}
+		return &pendingPolicyWarning{fmt.Sprintf("%s Start with Windows is %s.\n\n%s", d.policyNotice, registration, d.tray.policyGuidance())}
 	}
 	return err
 }
@@ -626,9 +647,7 @@ func (d *settingsDialog) applyOnce() error {
 		}
 		var installed *config.InstalledError
 		if errors.As(err, &installed) {
-			if edits != (policyEdits{}) {
-				d.tray.policyRecovery = installed.RecoveryPath
-			}
+			d.tray.markPolicyPending(edits, installed)
 			// The staged file is the last confirmed version, even if a
 			// second read fails. Registration and live dispatch never ran.
 			refreshErr := d.refresh(cfg, current)
@@ -643,8 +662,11 @@ func (d *settingsDialog) applyOnce() error {
 	changeRegistration := v.AutoStart != d.loaded.AutoStart && v.AutoStart != current
 	if changeRegistration {
 		if err := setAutoStartEnabled(v.AutoStart); err != nil {
-			failure := registrationFailure(err, rollback)
-			return errors.Join(failure, d.refresh(snapshot.Config, current))
+			restored, failure := d.tray.registrationFailure(err, rollback, edits)
+			if restored {
+				cfg = snapshot.Config
+			}
+			return errors.Join(failure, d.refresh(cfg, current))
 		}
 		current = v.AutoStart
 	}
@@ -658,16 +680,20 @@ func (d *settingsDialog) applyOnce() error {
 	return nil
 }
 
-func registrationFailure(err error, rollback func() error) error {
+// Keep the last confirmed file as the fallback if refresh also fails.
+func (t *Tray) registrationFailure(err error, rollback func() error, edits policyEdits) (restored bool, failure error) {
 	if rollback == nil {
-		return fmt.Errorf("Start with Windows could not be changed: %w", err)
+		return false, fmt.Errorf("Start with Windows could not be changed: %w", err)
 	}
 	if restoreErr := rollback(); restoreErr != nil {
-		return fmt.Errorf("Start with Windows could not be changed (%w).\n\n"+
+		var installed *config.InstalledError
+		restored = errors.As(restoreErr, &installed)
+		t.markPolicyPending(edits, installed)
+		return restored, fmt.Errorf("Start with Windows could not be changed (%w).\n\n"+
 			"The new config.toml was saved, but rollback reported a problem (%w).\n\n"+
 			"The running agent still uses its previous settings. Check the file before retrying.", err, restoreErr)
 	}
-	return fmt.Errorf("Start with Windows could not be changed (%w). The previous configuration was restored.", err)
+	return true, fmt.Errorf("Start with Windows could not be changed (%w). The previous configuration was restored.", err)
 }
 
 func applyPolicyUpdate(b backend.Backend, rt config.RuntimeConfig) bool {

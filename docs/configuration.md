@@ -29,13 +29,18 @@ is detected, Settings gives the path to the displaced file in a
 Windows** registration are unchanged. The same file protection applies
 when a failed registration change requires restoring the previous file.
 
-After a late conflict, **Always confirm** can show the saved value while
-the agent still uses the previous value. Settings displays the difference
-even if you close and reopen the dialog. An unchanged **Apply** or **OK**
-reports the pending policy again. Changing only **Start with Windows**
-leaves that policy pending. Compare both files and keep the desired version
-at `config.toml`. Restart OmniSSHAgent to load that version. Restarting
-clears the embedded keyring.
+If **Start with Windows** fails, Settings tries to restore the previous
+file. A newer edit or a read-only file can prevent that rollback. In this
+case there may be no separate recovery copy.
+
+After a late conflict or failed rollback, **Always confirm** can show the
+saved value while the agent still uses the previous value. Settings displays
+the difference even if you close and reopen the dialog. An unchanged
+**Apply** or **OK** reports the pending policy again. Changing only
+**Start with Windows** leaves that policy pending. Review `config.toml`
+and compare it with the recovery copy if one is shown. The warning clears
+when the saved and running policies agree. To load the reviewed file,
+restart OmniSSHAgent. Restarting clears the embedded keyring.
 
 If you see a **Settings saved** warning, the changes have already been
 committed. Settings and the tray use the same last confirmed registration
