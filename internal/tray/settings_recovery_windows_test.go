@@ -31,6 +31,19 @@ func holdSettingsWriter(t *testing.T, path string) *os.File {
 	return f
 }
 
+func finishSettingsWriter(t *testing.T, writer *os.File, editor []byte) {
+	t.Helper()
+	if err := writer.Truncate(0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Write(editor); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Dispatch a real Apply or OK command and capture only the modal message.
 func submitSettings(t *testing.T, d *settingsDialog, command, wantIcon uintptr) error {
 	t.Helper()
@@ -83,15 +96,7 @@ func TestSettingsLateSaveConflict(t *testing.T) {
 	}
 	// The editor finishes saving a different version to the displaced file.
 	editor := []byte("version = 1\n[backend]\ntype = 'embedded'\naudit_log = true\n[logging]\nlevel = 'info'\n")
-	if err := writer.Truncate(0); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := writer.Write(editor); err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
+	finishSettingsWriter(t, writer, editor)
 	// A fresh comment also detects an unwanted re-encode on retry.
 	original, err := os.ReadFile(path)
 	if err != nil {
@@ -158,6 +163,132 @@ func TestSettingsLateSaveConflict(t *testing.T) {
 		t.Fatal("stale recovery status or repeated side effect")
 	}
 	checkKeyGuard(t, d, nil)
+}
+
+func TestSettingsConsecutiveLateConflicts(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		archiveFirst bool
+		editPolicy   bool
+	}{
+		{"log level", false, false},
+		{"log level after archiving", true, false},
+		{"confirmation timeout", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var registered bool
+			d, b := hiddenSettings(t, &registered)
+			path := d.tray.configPath
+			running := d.tray.running
+			conflict := func(editor []byte) string {
+				t.Helper()
+				writer := holdSettingsWriter(t, path)
+				err := submitSettings(t, d, idApply, mbIconError)
+				var installed *config.InstalledError
+				if !errors.As(err, &installed) || !strings.Contains(err.Error(), installed.RecoveryPath) {
+					t.Fatalf("missing displaced version: %v", err)
+				}
+				finishSettingsWriter(t, writer, editor)
+				return installed.RecoveryPath
+			}
+			setChecked(d.alwaysConfirm, true)
+			first := []byte("version = 1\n[backend]\ntype = 'embedded'\n[logging]\nlevel = 'warn'\n")
+			oldPath := conflict(first)
+			firstPath := oldPath
+			if tc.archiveFirst {
+				firstPath = filepath.Join(filepath.Dir(path), "archived.toml")
+				if err := os.Rename(oldPath, firstPath); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.editPolicy {
+				setWindowText(d.confirmTimeout, "30s")
+			} else {
+				comboSelect(d.logLevel, 0)
+			}
+			second := []byte("version = 1\n[backend]\ntype = 'embedded'\nconfirm_timeout = '47s'\naudit_log = true\n[logging]\nlevel = 'info'\n")
+			latestPath := conflict(second)
+			if latestPath == oldPath {
+				t.Fatal("reused the first recovery path")
+			}
+			cfg, err := config.Load(path)
+			if err != nil || !cfg.Backend.AlwaysConfirm || cfg.Backend.AuditLog ||
+				(tc.editPolicy && cfg.Backend.ConfirmTimeout != "30s") || (!tc.editPolicy && cfg.Logging.Level != "debug") {
+				t.Fatalf("unexpected active settings after the second conflict: %v", err)
+			}
+			// A comment detects any unexpected re-encode on an unchanged retry.
+			active, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			active = append([]byte("# reviewed\r\n"), active...)
+			if err := os.WriteFile(path, active, 0600); err != nil {
+				t.Fatal(err)
+			}
+			checkCopies := func() {
+				t.Helper()
+				for file, want := range map[string][]byte{firstPath: first, latestPath: second} {
+					if got, err := os.ReadFile(file); err != nil || !bytes.Equal(got, want) {
+						t.Fatal("lost a displaced version")
+					}
+				}
+			}
+			for _, command := range []uintptr{idApply, idOK} {
+				checkKeyGuard(t, d, errSavedTarget)
+				err := submitSettings(t, d, command, mbIconWarning)
+				var pending *pendingPolicyWarning
+				if !errors.As(err, &pending) || !strings.Contains(err.Error(), latestPath) || strings.Contains(err.Error(), oldPath) {
+					t.Errorf("retry did not identify the latest recovery copy: %v", err)
+				}
+				if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, active) || b.updates != 0 || d.tray.running != running {
+					t.Fatal("unchanged retry repeated a save or applied a policy")
+				}
+				checkCopies()
+				if command == idApply {
+					d.close()
+					d = reopenSettings(t, d)
+				}
+			}
+			d = reopenSettings(t, d)
+			setChecked(d.alwaysConfirm, running.AlwaysConfirm)
+			setWindowText(d.confirmTimeout, running.ConfirmTimeout.String())
+			submitSettings(t, d, idApply, 0)
+			if b.updates != 0 || d.policyNotice != "" || d.tray.policyPending || d.tray.policyRecovery != "" {
+				t.Fatal("reconciliation changed the live policy or left stale guidance")
+			}
+			checkCopies()
+			checkKeyGuard(t, d, nil)
+		})
+	}
+}
+
+func TestSettingsLogConflictDoesNotPromoteFilePolicy(t *testing.T) {
+	var registered bool
+	d, b := hiddenSettings(t, &registered)
+	path := d.tray.configPath
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Backend.AlwaysConfirm = true
+	if err := config.Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	writer := holdSettingsWriter(t, path)
+	comboSelect(d.logLevel, 0)
+	var installed *config.InstalledError
+	if err := d.applyChanges(); !errors.As(err, &installed) {
+		t.Fatalf("missing log-level conflict: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	submitSettings(t, d, idApply, 0)
+	if b.updates != 0 || d.tray.running.AlwaysConfirm || !isChecked(d.alwaysConfirm) ||
+		d.tray.policyPending || d.tray.policyRecovery != "" {
+		t.Fatal("a file-only policy was treated as a Settings policy edit")
+	}
+	checkKeyGuard(t, d, errSavedTarget)
 }
 
 func TestSettingsLateConflictWithRegistrationRefreshFailure(t *testing.T) {
