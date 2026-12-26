@@ -216,7 +216,9 @@ list before retrying.
 The **Start with Windows** setting registers OmniSSHAgent for the current user
 and does not require administrator privileges. If saving this setting fails,
 OmniSSHAgent attempts to restore the previous configuration file and reports
-any changes that could not be undone.
+any changes that could not be undone. If an editor saves during the restore,
+check the warning for the location of the newer file. It may remain at
+`config.toml` or in a `.config-recovery-*` folder beside it.
 
 Changes made directly to `config.toml` take effect after OmniSSHAgent is
 restarted. Pageant and Cygwin/MSYS2 enable settings can also be changed from the

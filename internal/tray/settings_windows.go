@@ -490,7 +490,7 @@ func (d *settingsDialog) saveSettings(cfg config.Config, autoStart bool) error {
 	if err := setAutoStartEnabled(autoStart); err != nil {
 		if restoreErr := rollback(); restoreErr != nil {
 			return fmt.Errorf("Start with Windows could not be changed (%w).\n\n"+
-				"The new config.toml was saved and the old file could not be restored (%w). "+
+				"The new config.toml was saved, but rollback reported a problem (%w).\n\n"+
 				"The running agent still uses its previous settings. Check the file before retrying.", err, restoreErr)
 		}
 		return fmt.Errorf("Start with Windows could not be changed (%w). The previous configuration was restored.", err)

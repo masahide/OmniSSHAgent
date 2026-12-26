@@ -1,7 +1,6 @@
 package config
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -60,30 +59,12 @@ func save(path string, cfg Config) ([]byte, error) {
 	return data, write(path, data)
 }
 
-// SaveWithRollback replaces an existing configuration and returns a function
-// that can restore its exact contents if a related settings change fails.
-func SaveWithRollback(path string, cfg Config) (func() error, error) {
-	previous, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("read previous configuration: %w", err)
-	}
-	saved, err := save(path, cfg)
-	if err != nil {
-		return nil, err
-	}
-	return func() error {
-		current, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if !bytes.Equal(current, saved) {
-			return errors.New("configuration changed since it was saved")
-		}
-		return write(path, previous)
-	}, nil
+func write(path string, data []byte) error {
+	return writeWith(path, data, os.Rename)
 }
 
-func write(path string, data []byte) error {
+// Prepare and flush the complete file before invoking the installation step.
+func writeWith(path string, data []byte, install func(staged, path string) error) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return fmt.Errorf("create configuration directory: %w", err)
 	}
@@ -108,7 +89,7 @@ func write(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close temporary configuration: %w", err)
 	}
-	if err := os.Rename(tmpName, path); err != nil {
+	if err := install(tmpName, path); err != nil {
 		return fmt.Errorf("install configuration: %w", err)
 	}
 	return nil
