@@ -34,6 +34,7 @@ type AuditLogger struct {
 	maxBytes   int64
 	maxBackups int
 	errLogger  *slog.Logger
+	rotation   auditRotation
 
 	mu           sync.Mutex
 	enabled      bool
@@ -61,6 +62,7 @@ func NewAuditLoggerWithLimits(dir string, enabled bool, maxBytes int64, maxBacku
 		maxBytes:   maxBytes,
 		maxBackups: maxBackups,
 		errLogger:  errLogger,
+		rotation:   auditRotation{create: createAuditFile, dispose: removeAuditFile},
 		enabled:    enabled,
 	}
 }
@@ -177,7 +179,7 @@ func (a *AuditLogger) rotateLocked() error {
 	if err := a.closeFileLocked(); err != nil {
 		return err
 	}
-	f, err := rotateAuditFiles(a.Path(), a.maxBackups)
+	f, err := a.rotation.rotate(a.Path(), a.maxBackups)
 	if err != nil {
 		return err
 	}

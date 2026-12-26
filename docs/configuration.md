@@ -163,7 +163,9 @@ rotated, the agent skips the entry and logs a warning at most once a minute.
 An audit failure does not change the signing decision.
 
 If a viewer blocks renaming any generation, rotation pauses without shifting
-the files. Close the viewer to let the next event retry. Skipped entries are
+the files. Close the viewer to let the next event retry. If verification of
+the new file or removal of the oldest backup fails, the logger attempts to
+restore all previous generations before the next event. Skipped entries are
 not replayed. After an interrupted write, the next event starts on a new line.
 An incomplete earlier line may still need to be skipped by the reader.
 
