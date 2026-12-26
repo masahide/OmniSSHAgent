@@ -177,6 +177,18 @@ type MetadataLister interface {
 	ListMetadata() ([]KeyMetadata, error)
 }
 
+// PolicyConfig holds runtime-adjustable confirmation and lifetime policies.
+type PolicyConfig struct {
+	AlwaysConfirm   bool
+	ConfirmTimeout  time.Duration
+	DefaultLifetime time.Duration
+}
+
+// PolicyUpdater is optionally implemented by backends that support live policy updates.
+type PolicyUpdater interface {
+	UpdatePolicy(PolicyConfig)
+}
+
 // ParseSignData inspects an SSH agent signing payload to infer whether it is
 // an SSH user authentication request or an SSHSIG (e.g. git/file signing) blob.
 func ParseSignData(data []byte) ActionInfo {

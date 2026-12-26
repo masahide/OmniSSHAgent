@@ -180,6 +180,7 @@ type Tray struct {
 	state              app.State
 	agent              backend.Backend
 	running            config.RuntimeConfig
+	backendGen         uint64
 	ctx                context.Context
 	window, icon, menu uintptr
 	nid                notifyIconData

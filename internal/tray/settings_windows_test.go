@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/masahide/OmniSSHAgent/internal/backend"
 	"github.com/masahide/OmniSSHAgent/internal/config"
 	"github.com/masahide/OmniSSHAgent/internal/testutil"
 	"golang.org/x/crypto/ssh"
@@ -43,7 +45,7 @@ func TestMergeSettingsValidatesAndPreservesReservedFields(t *testing.T) {
 	if cfg.Backend.Type != config.BackendWindowsOpenSSH {
 		t.Fatalf("type=%q", cfg.Backend.Type)
 	}
-	if err := validateSettings(cfg, `C:\cfg.toml`, `C:\Users\tester`); err != nil {
+	if _, err := config.Validate(cfg, `C:\cfg.toml`, "", `C:\Users\tester`); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -58,7 +60,7 @@ func TestMergeSettingsRejectsInvalidValues(t *testing.T) {
 		ConnectTimeout: "5s",
 		LogLevel:       "info",
 	})
-	if err := validateSettings(cfg, `C:\cfg.toml`, `C:\Users\tester`); err == nil {
+	if _, err := config.Validate(cfg, `C:\cfg.toml`, "", `C:\Users\tester`); err == nil {
 		t.Fatal("expected relative socket path to fail")
 	}
 }
@@ -75,7 +77,7 @@ func TestMergeSettingsSelectsEmbeddedBackend(t *testing.T) {
 	if cfg.Backend.Type != config.BackendEmbedded {
 		t.Fatalf("type=%q", cfg.Backend.Type)
 	}
-	if err := validateSettings(cfg, `C:\cfg.toml`, `C:\Users\tester`); err != nil {
+	if _, err := config.Validate(cfg, `C:\cfg.toml`, "", `C:\Users\tester`); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -195,7 +197,7 @@ func TestMergeSettingsEmbeddedConfirmationAndPreservesDisabledFields(t *testing.
 		DefaultLifetime: "4h",
 		LogLevel:        "info",
 	})
-	if err := validateSettings(cfg, `C:\cfg.toml`, `C:\Users\tester`); err != nil {
+	if _, err := config.Validate(cfg, `C:\cfg.toml`, "", `C:\Users\tester`); err != nil {
 		t.Fatal(err)
 	}
 	if !cfg.Backend.AlwaysConfirm || cfg.Backend.ConfirmTimeout != "45s" || cfg.Backend.DefaultLifetime != "4h" {
@@ -214,10 +216,50 @@ func TestMergeSettingsEmbeddedConfirmationAndPreservesDisabledFields(t *testing.
 		DefaultLifetime: "invalid",
 		LogLevel:        "info",
 	})
-	if err := validateSettings(cfg, `C:\cfg.toml`, `C:\Users\tester`); err != nil {
+	if _, err := config.Validate(cfg, `C:\cfg.toml`, "", `C:\Users\tester`); err != nil {
 		t.Fatalf("disabled embedded fields should not invalidate windows-openssh config: %v", err)
 	}
 	if cfg.Backend.ConfirmTimeout != "45s" || cfg.Backend.DefaultLifetime != "4h" {
 		t.Fatalf("expected embedded fields to be preserved, got %+v", cfg.Backend)
+	}
+}
+
+type stubPolicyBackend struct {
+	backend.Backend
+	calls int
+	last  backend.PolicyConfig
+}
+
+func (s *stubPolicyBackend) UpdatePolicy(p backend.PolicyConfig) {
+	s.calls++
+	s.last = p
+}
+
+func TestApplyPolicyUpdateDispatch(t *testing.T) {
+	rtEmbedded := config.RuntimeConfig{
+		BackendType:     config.BackendEmbedded,
+		AlwaysConfirm:   true,
+		ConfirmTimeout:  30 * time.Second,
+		DefaultLifetime: 10 * time.Minute,
+	}
+	rtExternal := config.RuntimeConfig{
+		BackendType:     config.BackendWindowsOpenSSH,
+		AlwaysConfirm:   true,
+		ConfirmTimeout:  30 * time.Second,
+		DefaultLifetime: 10 * time.Minute,
+	}
+
+	applyPolicyUpdate(nil, rtEmbedded)
+	applyPolicyUpdate(testutil.NewBackend(), rtEmbedded)
+
+	stub := &stubPolicyBackend{Backend: testutil.NewBackend()}
+	applyPolicyUpdate(stub, rtExternal)
+	if stub.calls != 0 {
+		t.Fatalf("expected 0 policy updates for windows-openssh, got %d", stub.calls)
+	}
+
+	applyPolicyUpdate(stub, rtEmbedded)
+	if stub.calls != 1 || !stub.last.AlwaysConfirm || stub.last.ConfirmTimeout != 30*time.Second || stub.last.DefaultLifetime != 10*time.Minute {
+		t.Fatalf("unexpected policy update: calls=%d policy=%+v", stub.calls, stub.last)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/masahide/OmniSSHAgent/internal/backend"
@@ -494,6 +495,11 @@ func TestConcurrentAddSignAndListMetadata(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 25; j++ {
+				b.UpdatePolicy(backend.PolicyConfig{
+					AlwaysConfirm:   j%2 == 0,
+					ConfirmTimeout:  time.Duration(10+j) * time.Second,
+					DefaultLifetime: time.Duration(j) * time.Minute,
+				})
 				_ = b.Add(agent.AddedKey{PrivateKey: private, ConfirmBeforeUse: true})
 				_, _ = b.ListMetadata()
 				if sig, err := b.Sign(public, []byte("concurrent")); err == nil && sig != nil {
@@ -569,5 +575,157 @@ func TestLockUnlockInvalidatesOutstandingConfirmation(t *testing.T) {
 
 	if err := <-errCh; err == nil {
 		t.Fatal("expected confirmation predating Lock/Unlock to be invalidated")
+	}
+}
+
+func TestUpdatePolicyAppliesLive(t *testing.T) {
+	var prompts atomic.Int32
+	var lastTimeout time.Duration
+	b, err := NewWithOptions(Options{
+		Confirmer: backend.ConfirmerFunc(func(_ context.Context, req backend.ConfirmRequest) (bool, error) {
+			prompts.Add(1)
+			lastTimeout = req.Timeout
+			return true, nil
+		}),
+		AlwaysConfirm:  false,
+		ConfirmTimeout: 60 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, private := newKey(t)
+	if err := b.Add(agent.AddedKey{PrivateKey: private, Comment: "live-key"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Sign(public, []byte("before")); err != nil {
+		t.Fatal(err)
+	}
+	if prompts.Load() != 0 {
+		t.Fatalf("expected 0 prompts before policy update, got %d", prompts.Load())
+	}
+
+	b.UpdatePolicy(backend.PolicyConfig{
+		AlwaysConfirm:   true,
+		ConfirmTimeout:  15 * time.Second,
+		DefaultLifetime: 5 * time.Minute,
+	})
+	if _, err := b.Sign(public, []byte("after")); err != nil {
+		t.Fatal(err)
+	}
+	if prompts.Load() != 1 {
+		t.Fatalf("expected 1 prompt after live UpdatePolicy, got %d", prompts.Load())
+	}
+	if lastTimeout <= 0 || lastTimeout > 15*time.Second {
+		t.Fatalf("timeout = %s, want (0, 15s]", lastTimeout)
+	}
+
+	// DefaultLifetime applies to newly added keys without altering existing keys' ExpiresAt.
+	pubNew, privNew := newKey(t)
+	if err := b.Add(agent.AddedKey{PrivateKey: privNew, Comment: "new-key", ConfirmBeforeUse: true}); err != nil {
+		t.Fatal(err)
+	}
+	metas, err := b.ListMetadata()
+	if err != nil || len(metas) != 2 {
+		t.Fatalf("metas=%d err=%v", len(metas), err)
+	}
+	for _, m := range metas {
+		switch m.Comment {
+		case "live-key":
+			if !m.ExpiresAt.IsZero() {
+				t.Fatalf("existing key should not gain an expiration: %v", m.ExpiresAt)
+			}
+		case "new-key":
+			if m.ExpiresAt.IsZero() {
+				t.Fatal("newly added key should inherit updated DefaultLifetime")
+			}
+		}
+	}
+
+	// Disabling AlwaysConfirm and clearing DefaultLifetime must not weaken per-key ConfirmBeforeUse.
+	b.UpdatePolicy(backend.PolicyConfig{
+		AlwaysConfirm:   false,
+		ConfirmTimeout:  20 * time.Second,
+		DefaultLifetime: 0,
+	})
+	if _, err := b.Sign(public, []byte("plain-after-off")); err != nil {
+		t.Fatal(err)
+	}
+	if prompts.Load() != 1 {
+		t.Fatalf("plain key should not prompt after AlwaysConfirm=false, prompts=%d", prompts.Load())
+	}
+	if _, err := b.Sign(pubNew, []byte("confirm-key-after-off")); err != nil {
+		t.Fatal(err)
+	}
+	if prompts.Load() != 2 {
+		t.Fatalf("per-key ConfirmBeforeUse must still prompt after AlwaysConfirm=false, prompts=%d", prompts.Load())
+	}
+
+	// Key added after clearing DefaultLifetime has no expiration.
+	_, privNoTTL := newKey(t)
+	if err := b.Add(agent.AddedKey{PrivateKey: privNoTTL, Comment: "no-ttl"}); err != nil {
+		t.Fatal(err)
+	}
+	metas, err = b.ListMetadata()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range metas {
+		if m.Comment == "no-ttl" && !m.ExpiresAt.IsZero() {
+			t.Fatalf("expected zero ExpiresAt after clearing DefaultLifetime, got %v", m.ExpiresAt)
+		}
+		if m.Comment == "new-key" && !m.ConfirmBeforeUse {
+			t.Fatal("expected per-key ConfirmBeforeUse metadata to remain true")
+		}
+	}
+}
+
+func TestUpdatePolicyQueuedConfirmTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		newTimeout, want time.Duration
+	}{
+		{"shorten", 5 * time.Second, 5 * time.Second},
+		{"do not extend original deadline", time.Minute, 8 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var shown time.Duration
+				b, err := NewWithOptions(Options{
+					Confirmer: backend.ConfirmerFunc(func(ctx context.Context, req backend.ConfirmRequest) (bool, error) {
+						shown = req.Timeout
+						if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) != tc.want {
+							t.Errorf("prompt deadline in %s, want %s", time.Until(deadline), tc.want)
+						}
+						return true, nil
+					}),
+					ConfirmTimeout: 10 * time.Second,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				public, private := newKey(t)
+				if err := b.Add(agent.AddedKey{PrivateKey: private, ConfirmBeforeUse: true}); err != nil {
+					t.Fatal(err)
+				}
+
+				// Hold the confirmation slot until the request is waiting with its original deadline.
+				b.confirmSem <- struct{}{}
+				done := make(chan error, 1)
+				go func() {
+					_, err := b.Sign(public, []byte("queued"))
+					done <- err
+				}()
+				synctest.Wait()
+				time.Sleep(2 * time.Second)
+				b.UpdatePolicy(backend.PolicyConfig{ConfirmTimeout: tc.newTimeout})
+				<-b.confirmSem
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				if shown != tc.want {
+					t.Fatalf("prompt timeout = %s, want %s", shown, tc.want)
+				}
+			})
+		})
 	}
 }

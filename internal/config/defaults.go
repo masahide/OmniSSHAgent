@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -47,11 +48,39 @@ func CreateDefault(path string) (bool, error) {
 
 // Save atomically replaces path with cfg.
 func Save(path string, cfg Config) error {
+	_, err := save(path, cfg)
+	return err
+}
+
+func save(path string, cfg Config) ([]byte, error) {
 	data, err := toml.Marshal(cfg)
 	if err != nil {
-		return fmt.Errorf("encode configuration: %w", err)
+		return nil, fmt.Errorf("encode configuration: %w", err)
 	}
-	return write(path, data)
+	return data, write(path, data)
+}
+
+// SaveWithRollback replaces an existing configuration and returns a function
+// that can restore its exact contents if a related settings change fails.
+func SaveWithRollback(path string, cfg Config) (func() error, error) {
+	previous, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read previous configuration: %w", err)
+	}
+	saved, err := save(path, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return func() error {
+		current, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(current, saved) {
+			return errors.New("configuration changed since it was saved")
+		}
+		return write(path, previous)
+	}, nil
 }
 
 func write(path string, data []byte) error {

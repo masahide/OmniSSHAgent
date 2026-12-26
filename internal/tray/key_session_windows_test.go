@@ -210,3 +210,87 @@ func TestManageKeysRechecksConfigDuringImport(t *testing.T) {
 		t.Fatal("cannot mutate with unverified config")
 	}
 }
+
+type livePolicyRecorder struct {
+	keyRecorder
+	updates int
+	last    backend.PolicyConfig
+}
+
+func (b *livePolicyRecorder) UpdatePolicy(p backend.PolicyConfig) {
+	b.updates++
+	b.last = p
+}
+
+func TestManageKeysLiveEmbeddedPolicy(t *testing.T) {
+	cfg := config.Default()
+	cfg.Backend.Type = config.BackendEmbedded
+	b := &livePolicyRecorder{}
+	tr := testTray(t, cfg, b)
+
+	settings := &settingsDialog{tray: tr, m: newMetrics()}
+	settingsDlg = settings
+	t.Cleanup(func() { settings.close(); settingsDlg = nil })
+	if err := settings.create(0); err != nil {
+		t.Fatal(err)
+	}
+
+	setChecked(settings.alwaysConfirm, true)
+	setWindowText(settings.confirmTimeout, "15s")
+	setWindowText(settings.defaultLifetime, "10m")
+	settings.updateBackendControls()
+
+	// Unsaved edits must still guard Manage keys until Apply is clicked.
+	pending := hiddenKeys(t, tr, settings.hwnd)
+	finishKeys(t, pending)
+	if !errors.Is(pending.mutationError(), errSelectedTarget) || enabled(pending.addButton) {
+		t.Fatalf("expected errSelectedTarget for unsaved edit, got %v", pending.mutationError())
+	}
+	pending.close()
+
+	if !settings.apply() {
+		t.Fatal("apply failed")
+	}
+	if b.updates != 1 || !b.last.AlwaysConfirm || b.last.ConfirmTimeout != 15*time.Second || b.last.DefaultLifetime != 10*time.Minute {
+		t.Fatalf("unexpected live policy update: updates=%d policy=%+v", b.updates, b.last)
+	}
+
+	// After Apply, live policy is active and Manage keys should allow mutations without restart.
+	afterApply := hiddenKeys(t, tr, settings.hwnd)
+	finishKeys(t, afterApply)
+	if err := afterApply.mutationError(); err != nil || !enabled(afterApply.addButton) || !enabled(afterApply.removeButton) {
+		t.Fatalf("expected Manage keys writable after live policy apply, got err=%v", err)
+	}
+	afterApply.close()
+	settings.close()
+
+	// Reopening from tray should also allow mutations.
+	fromTray := hiddenKeys(t, tr, 0)
+	finishKeys(t, fromTray)
+	if err := fromTray.mutationError(); err != nil || !enabled(fromTray.addButton) {
+		t.Fatalf("expected tray Manage keys writable after live policy apply, got err=%v", err)
+	}
+	if err := fromTray.session.add(agent.AddedKey{}); err != nil {
+		t.Fatalf("expected add to succeed after live policy apply, got %v", err)
+	}
+	fromTray.close()
+	if b.adds != 1 {
+		t.Fatalf("expected 1 add, got %d", b.adds)
+	}
+
+	// Direct config.toml edits on disk (bypassing Settings) must still require restart.
+	savedCfg, err := config.Load(tr.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	savedCfg.Backend.ConfirmTimeout = "45s"
+	if err := config.Save(tr.configPath, savedCfg); err != nil {
+		t.Fatal(err)
+	}
+	diskEdit := hiddenKeys(t, tr, 0)
+	finishKeys(t, diskEdit)
+	if !errors.Is(diskEdit.mutationError(), errSavedTarget) || enabled(diskEdit.addButton) {
+		t.Fatalf("expected errSavedTarget after direct config edit, got %v", diskEdit.mutationError())
+	}
+	diskEdit.close()
+}
