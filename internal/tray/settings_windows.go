@@ -475,12 +475,12 @@ func (t *Tray) policyNotice(cfg config.Config, verified bool) string {
 	switch {
 	case err != nil:
 		return unverified
+	case !verified:
+		// The fallback can predate a concurrent save, so it cannot prove a
+		// difference either. Keep the pending policy and recovery path until
+		// a successful read confirms agreement or disagreement.
+		return unverified
 	case sameKeyTarget(running, saved):
-		// The fallback can predate a concurrent save. Only a successful
-		// read can confirm agreement and clear the recovery path.
-		if !verified {
-			return unverified
-		}
 		t.policyPending = false
 		t.policyRecovery = ""
 		return ""
