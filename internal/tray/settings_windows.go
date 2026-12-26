@@ -471,16 +471,24 @@ func (t *Tray) policyNotice(cfg config.Config, verified bool) string {
 	running := t.running
 	t.mu.Unlock()
 	saved, err := config.Validate(cfg, t.configPath, "", os.Getenv("USERPROFILE"))
-	const unverified = "The saved signing policy could not be verified."
-	switch {
-	case err != nil:
-		return unverified
-	case sameKeyTarget(running, saved):
-		// The fallback can predate a concurrent save. Only a successful
-		// read can confirm agreement and clear the recovery path.
-		if !verified {
-			return unverified
+	// A fallback can predate a concurrent edit. Only a fresh, valid file
+	// can establish a difference or clear a pending recovery path.
+	if !verified || err != nil {
+		const unverified = "config.toml could not be verified."
+		switch running.BackendType {
+		case config.BackendEmbedded:
+			state := "off"
+			if running.AlwaysConfirm {
+				state = "on"
+			}
+			return unverified + " Always confirm is " + state + " in the running agent."
+		case config.BackendWindowsOpenSSH:
+			return unverified + " The running agent uses Windows OpenSSH."
 		}
+		return unverified
+	}
+	switch {
+	case sameKeyTarget(running, saved):
 		t.policyPending = false
 		t.policyRecovery = ""
 		return ""
@@ -629,6 +637,20 @@ func (d *settingsDialog) applyChanges() error {
 	return err
 }
 
+// A failed Apply must preserve the draft and its baseline. Refresh only an
+// existing notice, checking the file independently of any invalid input.
+func (d *settingsDialog) snapshotFailure(saved config.Config, read bool, err error) error {
+	if !d.tray.policyPending {
+		return err
+	}
+	d.policyNotice = d.tray.policyNotice(saved, read)
+	d.updateBackendControls()
+	if d.policyNotice == "" {
+		return err
+	}
+	return fmt.Errorf("%w\n\n%s", err, d.policyNotice)
+}
+
 func (d *settingsDialog) applyEdits(canRetry bool) error {
 	v := d.values()
 	current, err := autoStartEnabled()
@@ -638,15 +660,15 @@ func (d *settingsDialog) applyEdits(canRetry bool) error {
 	path := d.tray.configPath
 	snapshot, err := config.LoadSnapshot(path)
 	if err != nil {
-		return err
+		return d.snapshotFailure(snapshot.Config, false, err)
 	}
 	if err := v.checkBackendChange(snapshot.Config, d.loaded); err != nil {
-		return err
+		return d.snapshotFailure(snapshot.Config, true, err)
 	}
 	cfg, edits := v.mergeInto(snapshot.Config, &d.loaded)
 	rt, err := config.Validate(cfg, path, "", os.Getenv("USERPROFILE"))
 	if err != nil {
-		return err
+		return d.snapshotFailure(snapshot.Config, true, err)
 	}
 	if v == d.loaded {
 		d.displaySettings(cfg, current, nil)
