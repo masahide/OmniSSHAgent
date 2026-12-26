@@ -183,7 +183,8 @@ type Tray struct {
 	agent              backend.Backend
 	running            config.RuntimeConfig
 	backendGen         uint64
-	policyRecovery     string // Tray thread only. Survives closing and reopening Settings.
+	policyPending      bool   // Tray thread only. Survives closing and reopening Settings.
+	policyRecovery     string // Optional displaced file from a late replacement conflict.
 	ctx                context.Context
 	window, icon, menu uintptr
 	nid                notifyIconData

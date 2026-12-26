@@ -31,6 +31,37 @@ func holdSettingsWriter(t *testing.T, path string) *os.File {
 	return f
 }
 
+// Dispatch a real Apply or OK command and capture only the modal message.
+func submitSettings(t *testing.T, d *settingsDialog, command, wantIcon uintptr) error {
+	t.Helper()
+	show := showSettingsMessage
+	defer func() { showSettingsMessage = show }()
+	var message error
+	var icon uintptr
+	showSettingsMessage = func(_ uintptr, _ string, err error, style uintptr) {
+		message, icon = err, style
+	}
+	sendMessage.Call(d.hwnd, wmCommand, command, 0)
+	if (message == nil) != (wantIcon == 0) || icon != wantIcon {
+		t.Fatalf("command %d displayed %v with icon %d, want icon %d", command, message, icon, wantIcon)
+	}
+	return message
+}
+
+func reopenSettings(t *testing.T, closed *settingsDialog) *settingsDialog {
+	t.Helper()
+	if closed.hwnd != 0 {
+		t.Fatal("OK should close after acknowledging the warning")
+	}
+	d := &settingsDialog{tray: closed.tray, m: newMetrics()}
+	settingsDlg = d
+	t.Cleanup(d.close)
+	if err := d.create(0); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
 func TestSettingsLateSaveConflict(t *testing.T) {
 	var registered bool
 	d, b := hiddenSettings(t, &registered)
@@ -41,26 +72,10 @@ func TestSettingsLateSaveConflict(t *testing.T) {
 		registered = enabled
 		return nil
 	}
-	// Dispatch real Apply and OK commands, capturing only the modal message.
-	show := showSettingsMessage
-	t.Cleanup(func() { showSettingsMessage = show })
-	submit := func(command, wantIcon uintptr) error {
-		t.Helper()
-		var message error
-		var icon uintptr
-		showSettingsMessage = func(_ uintptr, _ string, err error, style uintptr) {
-			message, icon = err, style
-		}
-		sendMessage.Call(d.hwnd, wmCommand, command, 0)
-		if message == nil || icon != wantIcon {
-			t.Fatalf("command %d displayed %v with icon %d", command, message, icon)
-		}
-		return message
-	}
 	writer := holdSettingsWriter(t, path)
 	setChecked(d.alwaysConfirm, true)
 	setChecked(d.autoStart, true)
-	err := submit(idOK, mbIconError)
+	err := submitSettings(t, d, idOK, mbIconError)
 	var installed *config.InstalledError
 	if d.hwnd == 0 || !errors.As(err, &installed) || !strings.Contains(err.Error(), "running agent") || !strings.Contains(err.Error(), "Start with Windows was not changed") ||
 		!strings.Contains(err.Error(), installed.RecoveryPath) {
@@ -114,7 +129,7 @@ func TestSettingsLateSaveConflict(t *testing.T) {
 	}
 	retry := func(command uintptr, wantStatus string) {
 		t.Helper()
-		err := submit(command, mbIconWarning)
+		err := submitSettings(t, d, command, mbIconWarning)
 		var warning *pendingPolicyWarning
 		if !errors.As(err, &warning) || !strings.Contains(err.Error(), installed.RecoveryPath) ||
 			!strings.Contains(err.Error(), "off in the running agent") || !strings.Contains(err.Error(), wantStatus) {
@@ -127,15 +142,7 @@ func TestSettingsLateSaveConflict(t *testing.T) {
 	retry(idApply, "Start with Windows is on")
 	check(true)
 	retry(idOK, "Start with Windows is on")
-	if d.hwnd != 0 {
-		t.Fatal("OK should close after acknowledging the warning")
-	}
-	d = &settingsDialog{tray: d.tray, m: newMetrics()}
-	settingsDlg = d
-	t.Cleanup(d.close)
-	if err := d.create(0); err != nil {
-		t.Fatal(err)
-	}
+	d = reopenSettings(t, d)
 	check(true)
 	retry(idApply, "Start with Windows is on")
 	if writes != 1 {
@@ -191,4 +198,145 @@ func TestSettingsLateConflictWithRegistrationRefreshFailure(t *testing.T) {
 	}
 	checkSettingsMenu(t, d, true, true)
 	checkKeyGuard(t, d, errSavedTarget)
+
+	// Moving the copy after review must not hide the pending policy or
+	// leave a link to a file that no longer exists.
+	if err := os.Rename(installed.RecoveryPath, installed.RecoveryPath+".reviewed"); err != nil {
+		t.Fatal(err)
+	}
+	autoStartEnabled = func() (bool, error) { return registered, nil }
+	err = submitSettings(t, d, idApply, mbIconWarning)
+	if !strings.Contains(err.Error(), "on in the running agent") || strings.Contains(err.Error(), "recovery") {
+		t.Fatalf("unexpected guidance after moving the copy: %v", err)
+	}
+}
+
+func TestSettingsRegistrationRollbackNotice(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		running  bool
+		rollback string
+	}{
+		{"enable confirmation", false, "editor"},
+		{"disable confirmation", true, "editor"},
+		{"read only", false, "readonly"},
+		{"unavailable during refresh", false, "moved"},
+		{"restored", false, "success"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var registered bool
+			d, b := hiddenSettings(t, &registered)
+			if tc.running {
+				setChecked(d.alwaysConfirm, true)
+				if err := d.applyChanges(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path := d.tray.configPath
+			updates := b.updates
+			var writes int
+			var saved []byte
+			writeErr := errors.New("registration failed")
+			setAutoStartEnabled = func(enabled bool) error {
+				writes++
+				if writes > 1 {
+					registered = enabled
+					return nil
+				}
+				data, err := os.ReadFile(path)
+				if err != nil {
+					return err
+				}
+				saved = data
+				switch tc.rollback {
+				case "editor":
+					saved = append([]byte("# editor change\r\n"), data...)
+					if err := os.WriteFile(path, saved, 0600); err != nil {
+						return err
+					}
+				case "readonly":
+					if err := os.Chmod(path, 0400); err != nil {
+						return err
+					}
+					t.Cleanup(func() { _ = os.Chmod(path, 0600) })
+				case "moved":
+					if err := os.Rename(path, path+".tmp"); err != nil {
+						return err
+					}
+				}
+				return writeErr
+			}
+			setChecked(d.alwaysConfirm, !tc.running)
+			setChecked(d.autoStart, true)
+			err := submitSettings(t, d, idOK, mbIconError)
+			var installed *config.InstalledError
+			if d.hwnd == 0 || writes != 1 || !errors.Is(err, writeErr) || errors.As(err, &installed) || d.tray.policyRecovery != "" {
+				t.Fatalf("unexpected registration failure: %v", err)
+			}
+			if tc.rollback == "success" {
+				if d.policyNotice != "" || isChecked(d.alwaysConfirm) || b.updates != updates || registered {
+					t.Fatal("successful rollback left a pending policy or changed live settings")
+				}
+				checkKeyGuard(t, d, nil)
+				submitSettings(t, d, idOK, 0)
+				return
+			}
+			switch tc.rollback {
+			case "readonly":
+				if err := os.Chmod(path, 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "moved":
+				if err := os.Rename(path+".tmp", path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := "on in config.toml and off in the running agent"
+			if tc.running {
+				want = "off in config.toml and on in the running agent"
+			}
+			check := func(wantRegistration bool) {
+				t.Helper()
+				if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, saved) {
+					t.Fatal("rollback or retry overwrote the installed file")
+				}
+				if testRunningConfig(t, path).AlwaysConfirm == tc.running || isChecked(d.alwaysConfirm) == tc.running ||
+					d.tray.running.AlwaysConfirm != tc.running || b.updates != updates ||
+					registered != wantRegistration || isChecked(d.autoStart) != wantRegistration {
+					t.Fatal("unexpected saved, running or registration state")
+				}
+				if note := windowText(d.backendNote); !strings.Contains(note, want) || strings.Contains(note, "both files") {
+					t.Errorf("wrong inline notice: %q", note)
+				}
+				checkSettingsMenu(t, d, true, wantRegistration)
+				checkKeyGuard(t, d, errSavedTarget)
+			}
+			retry := func(command uintptr, wantStatus string) {
+				t.Helper()
+				err := submitSettings(t, d, command, mbIconWarning)
+				var pending *pendingPolicyWarning
+				if !errors.As(err, &pending) || !strings.Contains(err.Error(), want) ||
+					!strings.Contains(err.Error(), wantStatus) || strings.Contains(strings.ToLower(err.Error()), "recovery") {
+					t.Fatalf("incorrect pending policy or nonexistent recovery copy: %v", err)
+				}
+			}
+			check(false)
+			retry(idApply, "Start with Windows is off")
+			retry(idOK, "Start with Windows is off")
+			if writes != 1 {
+				t.Fatal("OK repeated registration")
+			}
+			d = reopenSettings(t, d)
+			check(false)
+			setChecked(d.autoStart, true)
+			retry(idApply, "Start with Windows is on")
+			check(true)
+			setChecked(d.alwaysConfirm, tc.running)
+			submitSettings(t, d, idApply, 0)
+			if d.policyNotice != "" || b.updates != updates || writes != 2 || !registered {
+				t.Fatal("reconciliation left a stale notice or repeated a side effect")
+			}
+			checkKeyGuard(t, d, nil)
+		})
+	}
 }

@@ -353,8 +353,9 @@ func TestSettingsReloadAfterInterveningSave(t *testing.T) {
 	checkSettingsMenu(t, d, false, false)
 	checkKeyGuard(t, d, errSavedTarget)
 	comboSelect(d.logLevel, 0)
-	if err := d.applyChanges(); err != nil {
-		t.Fatal(err)
+	var pending *pendingPolicyWarning
+	if err := d.applyChanges(); !errors.As(err, &pending) || !strings.Contains(err.Error(), "off in the running agent") {
+		t.Fatalf("missing pending policy after failed rollback: %v", err)
 	}
 	if b.updates != 0 || d.tray.running.AlwaysConfirm || d.tray.running.ConfirmTimeout != config.DefaultConfirmTimeout {
 		t.Fatal("retry applied the file policy from the failed save")
