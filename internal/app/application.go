@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -19,7 +20,6 @@ type Application struct {
 	logger     *slog.Logger
 	mu         sync.RWMutex
 	state      State
-	statuses   []ComponentStatus
 	cancel     context.CancelFunc
 	done       chan struct{}
 	shutdown   sync.Once
@@ -38,65 +38,78 @@ func (a *Application) State() State {
 func (a *Application) Run(parent context.Context) {
 	ctx, cancel := context.WithCancel(parent)
 	a.cancel = cancel
+	type result struct {
+		index int
+		err   error
+	}
 	var wg sync.WaitGroup
-	results := make(chan ComponentStatus, len(a.components))
-	started := make(chan struct{})
-	for _, component := range a.components {
-		component := component
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	startup := make(chan result, len(a.components))
+	exits := make(chan result, len(a.components))
+	for i, component := range a.components {
+		wg.Go(func() {
 			stopped := make(chan error, 1)
 			go func() {
 				defer func() {
-					if recovered := recover(); recovered != nil {
-						stopped <- fmt.Errorf("component %s panicked: %v", component.Name(), recovered)
+					if recover() != nil {
+						// Panic values can contain request data.
+						stopped <- errors.New("component panicked")
 					}
 				}()
 				stopped <- component.Start(ctx)
 			}()
-			running := true
+			var startupErr error
 			if ready, ok := component.(interfaces.ReadyComponent); ok {
 				select {
-				case err := <-ready.Ready():
-					running = err == nil
-					results <- ComponentStatus{Name: component.Name(), Enabled: true, Running: running, Error: err}
+				case startupErr = <-ready.Ready():
 				case err := <-stopped:
-					results <- ComponentStatus{Name: component.Name(), Enabled: true, Error: err}
+					// Ready and stopped can both be readable. Even a nil
+					// return means this listener is no longer available.
+					if err == nil {
+						err = errors.New("component stopped during startup")
+					}
+					startup <- result{i, err}
 					return
 				case <-ctx.Done():
-					results <- ComponentStatus{Name: component.Name(), Enabled: true, Error: ctx.Err()}
+					startupErr = ctx.Err()
 				}
-			} else {
-				results <- ComponentStatus{Name: component.Name(), Enabled: true, Running: true}
 			}
+			startup <- result{i, startupErr}
 			err := <-stopped
-			// Report the exit after the startup state, which would hide it.
-			<-started
-			if running && ctx.Err() == nil {
-				a.componentStopped(component.Name(), err)
+			if startupErr == nil && ctx.Err() == nil {
+				exits <- result{i, err}
 			}
-		}()
+		})
 	}
+	go func() { wg.Wait(); close(exits) }()
+
+	statuses := make([]ComponentStatus, len(a.components))
 	for range a.components {
-		status := <-results
-		a.statuses = append(a.statuses, status)
-		if status.Error != nil && a.logger != nil {
-			a.logger.Warn("component startup failed", "component", status.Name, "error", status.Error)
+		r := <-startup
+		name := a.components[r.index].Name()
+		statuses[r.index] = ComponentStatus{Name: name, Enabled: true, Running: r.err == nil, Error: r.err}
+		if r.err != nil && a.logger != nil && ctx.Err() == nil {
+			a.logger.Warn("component startup failed", "component", name, "error", r.err)
 		}
 	}
-	a.setState(Aggregate(nil, a.statuses))
-	close(started)
-	go func() { wg.Wait(); close(a.done) }()
-}
-
-// componentStopped reports a component that ended after startup without a
-// shutdown. The other components keep running.
-func (a *Application) componentStopped(name string, err error) {
-	if a.logger != nil {
-		a.logger.Error("component stopped unexpectedly", "component", name, "error", err)
+	if ctx.Err() == nil {
+		a.setState(Aggregate(nil, statuses))
 	}
-	a.setState(StateDegraded)
+
+	// Publish exits in one place after startup. Concurrent failures must not
+	// call the sink concurrently or let a late Running overwrite Degraded.
+	go func() {
+		defer close(a.done)
+		for r := range exits {
+			status := &statuses[r.index]
+			status.Running, status.Error = false, r.err
+			if a.logger != nil {
+				a.logger.Error("component stopped unexpectedly", "component", status.Name, "error", r.err)
+			}
+			if state := Aggregate(nil, statuses); state != a.State() {
+				a.setState(state)
+			}
+		}
+	}()
 }
 
 func (a *Application) SetConfigurationError() { a.setState(StateConfigurationError) }
