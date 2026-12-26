@@ -109,6 +109,23 @@ func mergeSettings(cfg config.Config, v settingsValues) config.Config {
 	return merged
 }
 
+func (v settingsValues) checkBackendChange(cfg config.Config, loaded settingsValues) error {
+	if cfg.Backend.Type == loaded.BackendType || v.BackendType == cfg.Backend.Type {
+		return nil
+	}
+	// Project both sets of controls onto the same file to compare just
+	// the editable fields of the previously selected backend.
+	if mergeSettings(cfg, v).Backend == mergeSettings(cfg, loaded).Backend {
+		return nil
+	}
+	fields := "Windows OpenSSH pipe and connection timeout"
+	if v.BackendType == config.BackendEmbedded {
+		fields = "embedded confirmation, key lifetime and audit settings"
+	}
+	return fmt.Errorf("The backend changed in config.toml. Nothing was saved. Review the %s before continuing. "+
+		"Cancel and reopen Settings to load the new backend.", fields)
+}
+
 // When saving, overlay only edits made since load onto the latest file. This
 // also preserves a direct edit made while the dialog was open.
 func (v settingsValues) mergeInto(cfg config.Config, loaded *settingsValues) (config.Config, policyEdits) {
@@ -454,6 +471,9 @@ func (d *settingsDialog) applyChanges() error {
 	path := d.tray.configPath
 	cfg, err := config.Load(path)
 	if err != nil {
+		return err
+	}
+	if err := v.checkBackendChange(cfg, d.loaded); err != nil {
 		return err
 	}
 	cfg, edits := v.mergeInto(cfg, &d.loaded)
