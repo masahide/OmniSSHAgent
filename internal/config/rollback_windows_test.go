@@ -11,6 +11,74 @@ import (
 	"testing"
 )
 
+func snapshotForTest(t *testing.T, path string) Snapshot {
+	t.Helper()
+	s, err := LoadSnapshot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestInitialSavePreservesEditorChanges(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		name := "before content check"
+		if late {
+			name = "after content check"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "config.toml")
+			if err := Save(path, Default()); err != nil {
+				t.Fatal(err)
+			}
+			s := snapshotForTest(t, path)
+			proposal := s.Config
+			proposal.Logging.Level = "debug"
+			editor := append([]byte("# editor changes\r\n"), s.data...)
+			edit := func() {
+				if err := os.WriteFile(path, editor, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var recovery string
+			if !late {
+				edit()
+			}
+			rollback, err := s.saveWithRollback(proposal, func(path, staged, backup string) error {
+				if !late {
+					t.Fatal("stale snapshot reached replacement")
+				}
+				edit()
+				recovery = backup
+				return replaceWithBackup(path, staged, backup)
+			}, replaceWithBackup)
+			if rollback != nil || err == nil || !strings.Contains(err.Error(), "configuration changed") {
+				t.Fatalf("expected a conflict, got %v", err)
+			}
+			if late {
+				if errors.Is(err, ErrConfigChanged) || recovery == "" || !strings.Contains(err.Error(), recovery) {
+					t.Fatalf("late conflict needs a recovery path, got %v", err)
+				}
+				if got, err := Load(path); err != nil || got != proposal {
+					t.Fatalf("unexpected active file: %+v, %v", got, err)
+				}
+			} else {
+				if !errors.Is(err, ErrConfigChanged) {
+					t.Fatalf("expected a retryable conflict, got %v", err)
+				}
+				if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+					t.Fatalf("unexpected files: %v, %v", files, err)
+				}
+				recovery = path
+			}
+			if data, err := os.ReadFile(recovery); err != nil || !bytes.Equal(data, editor) {
+				t.Fatalf("lost editor contents: %v", err)
+			}
+		})
+	}
+}
+
 func TestRollbackPreservesLaterEdits(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	cfg := Default()
@@ -18,7 +86,7 @@ func TestRollbackPreservesLaterEdits(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Logging.Level = "debug"
-	rollback, err := SaveWithRollback(path, cfg)
+	rollback, err := snapshotForTest(t, path).SaveWithRollback(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +109,7 @@ func TestRollbackRestoresExactFile(t *testing.T) {
 	if err := os.WriteFile(path, original, 0600); err != nil {
 		t.Fatal(err)
 	}
-	rollback, err := SaveWithRollback(path, Default())
+	rollback, err := snapshotForTest(t, path).SaveWithRollback(Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +135,7 @@ func TestRollbackPreservesEditAtReplacement(t *testing.T) {
 	cfg.Logging.Level = "debug"
 	var recovery string
 	var concurrent []byte
-	rollback, err := saveWithRollback(path, cfg, func(path, staged, backup string) error {
+	rollback, err := snapshotForTest(t, path).saveWithRollback(cfg, replaceWithBackup, func(path, staged, backup string) error {
 		// Schedule the editor after the last content check and immediately
 		// before the real Windows replacement. No sleeps or polling.
 		cfg.Logging.Level = "warn"
@@ -113,7 +181,7 @@ func TestRollbackPartialReplacement(t *testing.T) {
 			cfg.Logging.Level = "debug"
 			failure := errors.New("replacement failed")
 			var recovery string
-			rollback, err := saveWithRollback(path, cfg, func(path, staged, backup string) error {
+			rollback, err := snapshotForTest(t, path).saveWithRollback(cfg, replaceWithBackup, func(path, staged, backup string) error {
 				recovery = backup
 				if err := os.Rename(path, backup); err != nil {
 					t.Fatal(err)

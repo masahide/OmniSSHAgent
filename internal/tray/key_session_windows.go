@@ -31,9 +31,9 @@ func (t *Tray) SetBackend(b backend.Backend, running config.RuntimeConfig) {
 	t.backendGen++
 }
 
-func (t *Tray) applyPolicyUpdate(rt config.RuntimeConfig, edits policyEdits) {
+func (t *Tray) applyPolicyUpdate(rt config.RuntimeConfig, edits policyEdits) bool {
 	if rt.BackendType != config.BackendEmbedded || edits == (policyEdits{}) {
-		return
+		return false
 	}
 	t.mu.Lock()
 	b := t.agent
@@ -50,15 +50,17 @@ func (t *Tray) applyPolicyUpdate(rt config.RuntimeConfig, edits policyEdits) {
 		rt.DefaultLifetime = running.DefaultLifetime
 	}
 	if running.BackendType != config.BackendEmbedded || sameKeyTarget(running, rt) || !applyPolicyUpdate(b, rt) {
-		return
+		return false
 	}
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	if t.backendGen == gen && t.running.BackendType == config.BackendEmbedded {
 		t.running.AlwaysConfirm = rt.AlwaysConfirm
 		t.running.ConfirmTimeout = rt.ConfirmTimeout
 		t.running.DefaultLifetime = rt.DefaultLifetime
+		return true
 	}
-	t.mu.Unlock()
+	return false
 }
 
 func (t *Tray) newKeysDialog(owner uintptr) (*keysDialog, error) {

@@ -14,29 +14,55 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// SaveWithRollback replaces an existing configuration and returns a function
-// that can restore its exact contents if a related settings change fails.
-func SaveWithRollback(path string, cfg Config) (func() error, error) {
-	return saveWithRollback(path, cfg, replaceWithBackup)
+// Snapshot binds the configuration used for a Settings merge to the exact
+// bytes that may be displaced by that save.
+type Snapshot struct {
+	Config Config
+	path   string
+	data   []byte
 }
 
-func saveWithRollback(path string, cfg Config, replace func(path, staged, backup string) error) (func() error, error) {
-	previous, err := os.ReadFile(path)
+func LoadSnapshot(path string) (Snapshot, error) {
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read previous configuration: %w", err)
+		return Snapshot{}, fmt.Errorf("read configuration: %w", err)
 	}
-	saved, err := save(path, cfg)
+	cfg, err := Decode(bytes.NewReader(data))
+	if err != nil {
+		return Snapshot{}, err
+	}
+	return Snapshot{Config: cfg, path: path, data: data}, nil
+}
+
+// ErrConfigChanged is safe to retry with a fresh snapshot. Nothing has been
+// replaced. Conflicts discovered after replacement require manual recovery.
+var ErrConfigChanged = errors.New("configuration changed before saving. The newer file was left in place. Review it and try again")
+
+type replaceFunc func(path, staged, backup string) error
+
+// SaveWithRollback guards both the initial replacement and any later restore.
+func (s Snapshot) SaveWithRollback(cfg Config) (func() error, error) {
+	return s.saveWithRollback(cfg, replaceWithBackup, replaceWithBackup)
+}
+
+func (s Snapshot) saveWithRollback(cfg Config, install, restore replaceFunc) (func() error, error) {
+	saved, err := encodeConfig(cfg)
 	if err != nil {
 		return nil, err
 	}
+	if err := writeWith(s.path, saved, func(staged, path string) error {
+		return replaceChecked(path, staged, s.data, install, ErrConfigChanged)
+	}); err != nil {
+		return nil, err
+	}
 	return func() error {
-		return writeWith(path, previous, func(staged, path string) error {
-			return restoreConfig(path, staged, saved, replace)
+		return writeWith(s.path, s.data, func(staged, path string) error {
+			return replaceChecked(path, staged, saved, restore, errors.New("configuration changed since it was saved. The newer file was left in place"))
 		})
 	}, nil
 }
 
-func restoreConfig(path, staged string, saved []byte, replace func(path, staged, backup string) error) error {
+func replaceChecked(path, staged string, expected []byte, replace replaceFunc, conflict error) error {
 	// Give the backup its own name on the same volume. Remove the directory
 	// only when empty so a conflict always leaves the recovery file intact.
 	dir, err := os.MkdirTemp(filepath.Dir(path), ".config-recovery-*")
@@ -51,8 +77,8 @@ func restoreConfig(path, staged string, saved []byte, replace func(path, staged,
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(current, saved) {
-		return errors.New("configuration changed since it was saved. The newer file was left in place")
+	if !bytes.Equal(current, expected) {
+		return conflict
 	}
 
 	// An editor can still save between the comparison and replacement.
@@ -66,12 +92,12 @@ func restoreConfig(path, staged string, saved []byte, replace func(path, staged,
 		src, srcErr := windows.UTF16PtrFromString(backup)
 		dst, dstErr := windows.UTF16PtrFromString(path)
 		if srcErr == nil && dstErr == nil && windows.MoveFile(src, dst) == nil {
-			return fmt.Errorf("rollback failed. The displaced configuration is back at %s: %w", path, err)
+			return fmt.Errorf("replacement failed. The displaced configuration is back at %s: %w", path, err)
 		}
-		return fmt.Errorf("restore failed (%w). Check the recovery file at %s", err, backup)
+		return fmt.Errorf("replacement failed (%w). Check the recovery file at %s", err, backup)
 	}
-	if err := discardUnchangedBackup(backup, saved); err != nil {
-		return fmt.Errorf("%w. The displaced configuration was kept at %s", err, backup)
+	if err := discardUnchangedBackup(backup, expected); err != nil {
+		return fmt.Errorf("config.toml was replaced, but %w. The displaced configuration was kept at %s", err, backup)
 	}
 	return nil
 }
@@ -117,7 +143,7 @@ func discardUnchangedBackup(path string, saved []byte) error {
 		return err
 	}
 	if !bytes.Equal(data, saved) {
-		return errors.New("configuration changed during rollback")
+		return errors.New("configuration changed during replacement")
 	}
 	remove := byte(1)
 	return windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, &remove, 1)

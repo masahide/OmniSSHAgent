@@ -421,12 +421,16 @@ func listUpdateHorizontalExtent(hwnd, font uintptr, items []string) {
 }
 
 func showError(owner uintptr, title string, err error) {
+	showMessage(owner, title, err, mbIconError)
+}
+
+func showMessage(owner uintptr, title string, err error, icon uintptr) {
 	if err == nil {
 		return
 	}
 	titlePtr, _ := windows.UTF16PtrFromString(title)
 	textPtr, _ := windows.UTF16PtrFromString(err.Error())
-	messageBox.Call(owner, uintptr(unsafe.Pointer(textPtr)), uintptr(unsafe.Pointer(titlePtr)), mbOK|mbIconError)
+	messageBox.Call(owner, uintptr(unsafe.Pointer(textPtr)), uintptr(unsafe.Pointer(titlePtr)), mbOK|icon)
 }
 
 func utf16Filter(pairs ...string) []uint16 {

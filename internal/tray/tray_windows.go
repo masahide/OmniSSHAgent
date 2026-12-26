@@ -70,6 +70,7 @@ const (
 	lrDefaultColor     = 0
 	mbOK               = 0
 	mbIconError        = 0x10
+	mbIconWarning      = 0x30
 )
 
 var (

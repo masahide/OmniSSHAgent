@@ -109,6 +109,23 @@ func mergeSettings(cfg config.Config, v settingsValues) config.Config {
 	return merged
 }
 
+func (v settingsValues) checkBackendChange(cfg config.Config, loaded settingsValues) error {
+	if cfg.Backend.Type == loaded.BackendType || v.BackendType == cfg.Backend.Type {
+		return nil
+	}
+	// Project both sets of controls onto the same file to compare just
+	// the editable fields of the previously selected backend.
+	if mergeSettings(cfg, v).Backend == mergeSettings(cfg, loaded).Backend {
+		return nil
+	}
+	fields := "Windows OpenSSH pipe and connection timeout"
+	if v.BackendType == config.BackendEmbedded {
+		fields = "embedded confirmation, key lifetime and audit settings"
+	}
+	return fmt.Errorf("The backend changed in config.toml. Nothing was saved. Review the %s before continuing. "+
+		"Cancel and reopen Settings to load the new backend.", fields)
+}
+
 // When saving, overlay only edits made since load onto the latest file. This
 // also preserves a direct edit made while the dialog was open.
 func (v settingsValues) mergeInto(cfg config.Config, loaded *settingsValues) (config.Config, policyEdits) {
@@ -346,6 +363,35 @@ func (d *settingsDialog) load() error {
 	if err != nil {
 		return err
 	}
+	enabled, err := autoStartEnabled()
+	if err != nil {
+		return fmt.Errorf("read Start with Windows: %w", err)
+	}
+	d.displaySettings(cfg, enabled)
+	return nil
+}
+
+// Refresh both surfaces from a single observation. If a read fails, keep
+// the most recent confirmed value for that source.
+func (d *settingsDialog) refresh(cfg config.Config, enabled bool) error {
+	latest, fileErr := config.Load(d.tray.configPath)
+	if fileErr == nil {
+		cfg = latest
+	}
+	current, regErr := autoStartEnabled()
+	if regErr == nil {
+		enabled = current
+	} else {
+		regErr = fmt.Errorf("read Start with Windows: %w", regErr)
+	}
+	d.displaySettings(cfg, enabled)
+	return errors.Join(fileErr, regErr)
+}
+
+func (d *settingsDialog) displaySettings(cfg config.Config, enabled bool) {
+	d.tray.setMenuCheck(menuPageant, cfg.Interfaces.Pageant.Enabled)
+	d.tray.setMenuCheck(menuCygwin, cfg.Interfaces.Cygwin.Enabled)
+	d.tray.setMenuCheck(menuAutoStart, enabled)
 	setChecked(d.pageant, cfg.Interfaces.Pageant.Enabled)
 	setChecked(d.cygwin, cfg.Interfaces.Cygwin.Enabled)
 	socket := cfg.Interfaces.Cygwin.SocketPath
@@ -383,13 +429,8 @@ func (d *settingsDialog) load() error {
 		}
 	}
 	comboSelect(d.logLevel, selected)
-	enabled, err := autoStartEnabled()
-	if err != nil {
-		enabled = d.loaded.AutoStart
-	}
 	setChecked(d.autoStart, enabled)
 	d.loaded = d.values()
-	return err
 }
 
 func (d *settingsDialog) values() settingsValues {
@@ -441,8 +482,43 @@ func (d *settingsDialog) updateBackendControls() {
 	setWindowText(d.backendNote, note)
 }
 
+// A warning means the commit succeeded. OK can close after reporting it.
+type settingsRefreshWarning struct {
+	cause   error
+	message string
+}
+
+func (w *settingsRefreshWarning) Unwrap() error { return w.cause }
+func (w *settingsRefreshWarning) Error() string { return w.message + "\n\n" + w.cause.Error() }
+
+func (v settingsValues) refreshWarning(cause error, registrationChanged bool, applied policyEdits) error {
+	message := "Changes were saved."
+	if registrationChanged {
+		if v.AutoStart {
+			message += " Start with Windows was enabled."
+		} else {
+			message += " Start with Windows was disabled."
+		}
+	}
+	switch {
+	case applied.alwaysConfirm && v.AlwaysConfirm:
+		message += " The running agent now requires confirmation for every signature."
+	case applied.alwaysConfirm:
+		message += " The running agent now requires confirmation only for keys that request it."
+	case applied.confirmTimeout || applied.defaultLifetime:
+		message += " The running agent is using the updated signing policy."
+	}
+	message += "\n\nSettings could not be fully refreshed. Reopen Settings to verify the current values."
+	return &settingsRefreshWarning{cause: cause, message: message}
+}
+
 func (d *settingsDialog) apply() bool {
 	if err := d.applyChanges(); err != nil {
+		var warning *settingsRefreshWarning
+		if errors.As(err, &warning) {
+			showMessage(d.hwnd, "Settings saved", warning, mbIconWarning)
+			return true
+		}
 		showError(d.hwnd, "Settings", err)
 		return false
 	}
@@ -450,52 +526,78 @@ func (d *settingsDialog) apply() bool {
 }
 
 func (d *settingsDialog) applyChanges() error {
-	v := d.values()
-	path := d.tray.configPath
-	cfg, err := config.Load(path)
-	if err != nil {
-		return err
+	err := d.applyOnce()
+	// The file changed before installation. Merge and validate once more
+	// against the latest file. Never repeat a completed replacement.
+	if errors.Is(err, config.ErrConfigChanged) {
+		return d.applyOnce()
 	}
-	cfg, edits := v.mergeInto(cfg, &d.loaded)
-	rt, err := config.Validate(cfg, path, "", os.Getenv("USERPROFILE"))
-	if err != nil {
-		return err
-	}
-	if v != d.loaded {
-		err = d.saveSettings(cfg, v.AutoStart)
-		if err == nil {
-			d.tray.applyPolicyUpdate(rt, edits)
-		}
-	}
-	// Refresh the controls and their baseline even if rollback failed.
-	return errors.Join(err, d.load(), d.tray.applyMenuChecks())
+	return err
 }
 
-func (d *settingsDialog) saveSettings(cfg config.Config, autoStart bool) error {
+func (d *settingsDialog) applyOnce() error {
+	v := d.values()
 	current, err := autoStartEnabled()
 	if err != nil {
 		return fmt.Errorf("read Start with Windows: %w", err)
 	}
 	path := d.tray.configPath
-	// An unrelated edit must leave the registration alone, even if it
-	// changed outside the dialog while Settings was open.
-	if autoStart == d.loaded.AutoStart || autoStart == current {
-		return config.Save(path, cfg)
-	}
-
-	rollback, err := config.SaveWithRollback(path, cfg)
+	snapshot, err := config.LoadSnapshot(path)
 	if err != nil {
 		return err
 	}
-	if err := setAutoStartEnabled(autoStart); err != nil {
-		if restoreErr := rollback(); restoreErr != nil {
-			return fmt.Errorf("Start with Windows could not be changed (%w).\n\n"+
-				"The new config.toml was saved, but rollback reported a problem (%w).\n\n"+
-				"The running agent still uses its previous settings. Check the file before retrying.", err, restoreErr)
+	if err := v.checkBackendChange(snapshot.Config, d.loaded); err != nil {
+		return err
+	}
+	cfg, edits := v.mergeInto(snapshot.Config, &d.loaded)
+	rt, err := config.Validate(cfg, path, "", os.Getenv("USERPROFILE"))
+	if err != nil {
+		return err
+	}
+	if v == d.loaded {
+		d.displaySettings(cfg, current)
+		return nil
+	}
+
+	var rollback func() error
+	if cfg != snapshot.Config {
+		rollback, err = snapshot.SaveWithRollback(cfg)
+		if errors.Is(err, config.ErrConfigChanged) {
+			return err
 		}
-		return fmt.Errorf("Start with Windows could not be changed (%w). The previous configuration was restored.", err)
+		if err != nil {
+			return errors.Join(err, d.refresh(snapshot.Config, current))
+		}
+	}
+	// Preserve external registration changes on unrelated edits.
+	changeRegistration := v.AutoStart != d.loaded.AutoStart && v.AutoStart != current
+	if changeRegistration {
+		if err := setAutoStartEnabled(v.AutoStart); err != nil {
+			failure := registrationFailure(err, rollback)
+			return errors.Join(failure, d.refresh(snapshot.Config, current))
+		}
+		current = v.AutoStart
+	}
+	var applied policyEdits
+	if d.tray.applyPolicyUpdate(rt, edits) {
+		applied = edits
+	}
+	if err := d.refresh(cfg, current); err != nil {
+		return v.refreshWarning(err, changeRegistration, applied)
 	}
 	return nil
+}
+
+func registrationFailure(err error, rollback func() error) error {
+	if rollback == nil {
+		return fmt.Errorf("Start with Windows could not be changed: %w", err)
+	}
+	if restoreErr := rollback(); restoreErr != nil {
+		return fmt.Errorf("Start with Windows could not be changed (%w).\n\n"+
+			"The new config.toml was saved, but rollback reported a problem (%w).\n\n"+
+			"The running agent still uses its previous settings. Check the file before retrying.", err, restoreErr)
+	}
+	return fmt.Errorf("Start with Windows could not be changed (%w). The previous configuration was restored.", err)
 }
 
 func applyPolicyUpdate(b backend.Backend, rt config.RuntimeConfig) bool {

@@ -15,6 +15,25 @@ An open confirmation keeps its deadline. A queued request uses the shorter
 of the time remaining on its original deadline and the new timeout when its
 prompt opens.
 
+## Editing while Settings is open
+
+**Apply** merges your edits with the latest file. If another editor switches
+the backend while you are editing options specific to the previous backend,
+Settings keeps your input and stops before saving. Review those options
+before closing the dialog. Cancel and reopen Settings to load the new backend.
+
+If the file changes during a save, Settings retries the merge once before
+replacement. If the change is detected only after replacement, the message
+gives the path to the displaced file in a `.config-recovery-*` folder. Compare
+it with `config.toml` before retrying. The same protection applies when a
+failed **Start with Windows** change requires restoring the previous file.
+
+If you see a **Settings saved** warning, the changes have already been
+committed. Settings and the tray use the same last confirmed registration
+state if the new read fails. Reopen Settings to check the current values.
+
+## Example configuration
+
 ```toml
 version = 1
 
