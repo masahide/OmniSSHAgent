@@ -435,15 +435,13 @@ func (d *settingsDialog) displaySettings(cfg config.Config, enabled bool) {
 	d.loaded = d.values()
 }
 
-// An explicit edit can be saved without reaching the running agent.
-// A failed rollback does not necessarily leave a displaced file.
+// Only an explicit policy edit starts a pending notice. While it remains
+// active, even a log-level edit can displace a newer version for review.
 func (t *Tray) markPolicyPending(edits policyEdits, installed *config.InstalledError) {
-	if edits == (policyEdits{}) {
-		return
+	if edits != (policyEdits{}) {
+		t.policyPending = true
 	}
-	t.policyPending = true
-	t.policyRecovery = ""
-	if installed != nil {
+	if t.policyPending && installed != nil {
 		t.policyRecovery = installed.RecoveryPath
 	}
 }
@@ -585,7 +583,7 @@ func (t *Tray) policyGuidance() string {
 	review := "Review config.toml."
 	if path := t.policyRecovery; path != "" {
 		if file, err := os.Lstat(path); err == nil && file.Mode().IsRegular() {
-			review = "Compare config.toml with the recovery copy at " + path
+			review = "Compare config.toml with the latest recovery copy at " + path
 		}
 	}
 	return review + "\n\nTo use the reviewed file, restart OmniSSHAgent. Restarting clears loaded keys."

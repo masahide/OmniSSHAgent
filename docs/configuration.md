@@ -37,10 +37,14 @@ After a late conflict or failed rollback, **Always confirm** can show the
 saved value while the agent still uses the previous value. Settings displays
 the difference even if you close and reopen the dialog. An unchanged
 **Apply** or **OK** reports the pending policy again. Changing only
-**Start with Windows** leaves that policy pending. Review `config.toml`
-and compare it with the recovery copy if one is shown. The warning clears
-when the saved and running policies agree. To load the reviewed file,
-restart OmniSSHAgent. Restarting clears the embedded keyring.
+**Start with Windows** leaves that policy pending.
+
+Compare `config.toml` with the recovery copy if one is shown. After
+multiple conflicts, the warning points to the most recently displaced
+version, even if the last edit only changed the log level. Review earlier
+copies too if they may contain changes you want to keep. The warning
+clears when the saved and running policies agree. To load the reviewed
+file, restart OmniSSHAgent. Restarting clears the embedded keyring.
 
 If you see a **Settings saved** warning, the changes have already been
 committed. Settings and the tray use the same last confirmed registration
