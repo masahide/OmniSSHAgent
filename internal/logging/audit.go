@@ -39,6 +39,7 @@ type AuditLogger struct {
 	mu           sync.Mutex
 	enabled      bool
 	file         io.WriteCloser
+	pending      *auditHandoff
 	size         int64
 	needsNewline bool
 	lastErrTime  time.Time
@@ -62,7 +63,7 @@ func NewAuditLoggerWithLimits(dir string, enabled bool, maxBytes int64, maxBacku
 		maxBytes:   maxBytes,
 		maxBackups: maxBackups,
 		errLogger:  errLogger,
-		rotation:   auditRotation{create: createAuditFile, dispose: removeAuditFile},
+		rotation:   auditRotation{create: createAuditFile, reopen: reopenAuditFile, dispose: removeAuditFile},
 		enabled:    enabled,
 	}
 }
@@ -130,7 +131,7 @@ func (a *AuditLogger) Close() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.enabled = false
-	return a.closeFileLocked()
+	return errors.Join(a.closeFileLocked(), a.closeHandoffLocked())
 }
 
 func (a *AuditLogger) closeFileLocked() error {
@@ -147,6 +148,9 @@ func (a *AuditLogger) closeFileLocked() error {
 func (a *AuditLogger) ensureOpenLocked() error {
 	if a.file != nil {
 		return nil
+	}
+	if a.pending != nil {
+		return a.finishRotationLocked()
 	}
 	if err := os.MkdirAll(a.dir, 0700); err != nil {
 		return err
@@ -172,18 +176,6 @@ func (a *AuditLogger) ensureOpenLocked() error {
 	}
 	a.file = f
 	a.size = info.Size()
-	return nil
-}
-
-func (a *AuditLogger) rotateLocked() error {
-	if err := a.closeFileLocked(); err != nil {
-		return err
-	}
-	f, err := a.rotation.rotate(a.Path(), a.maxBackups)
-	if err != nil {
-		return err
-	}
-	a.file = f
 	return nil
 }
 

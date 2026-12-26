@@ -181,11 +181,18 @@ rotated, the agent skips the entry and logs a warning at most once a minute.
 An audit failure does not change the signing decision.
 
 If a viewer blocks renaming any generation, rotation pauses without shifting
-the files. Close the viewer to let the next event retry. If verification of
-the new file or removal of the oldest backup fails, the logger attempts to
-restore all previous generations before the next event. Skipped entries are
-not replayed. After an interrupted write, the next event starts on a new line.
-An incomplete earlier line may still need to be skipped by the reader.
+the files. Close the viewer to let the next event retry. The oldest backup
+is retained until the new log has been reopened for writing and its access
+list verified. If verification or removal of the oldest backup fails, the
+logger attempts to restore all previous generations.
+
+If another file takes the active name or the new log acquires unexpected
+contents during rotation, the running agent leaves that file untouched.
+Subsequent events can resume the rotation only if the original empty file
+is back in place, or if the name is free when creation had been blocked.
+Skipped entries are not replayed. After an interrupted write, the next event
+starts on a new line. An incomplete earlier line may still need to be
+skipped by the reader.
 
 When restoring logs, quit OmniSSHAgent first. Restore the files with their
 original permissions if possible. For a contents-only restore, keep the files
@@ -194,8 +201,9 @@ in a directory accessible only to you and `SYSTEM`. Use regular files named
 applies and checks the protected permissions on the active log when it opens
 and on each backup before rotation. If a warning persists, close viewers,
 check write permissions and replace any links with standalone files before
-retrying. If an interrupted rotation left `audit.jsonl.rotating`, preserve it
-separately before restarting.
+retrying. Before restarting, set aside any unrelated files and preserve
+`audit.jsonl.rotating` separately if present. The next session treats an
+existing regular `audit.jsonl` as a log.
 
 Each entry includes the UTC time, outcome, SHA-256 key fingerprint and
 whether confirmation was required. When available it also includes the key
