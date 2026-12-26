@@ -195,12 +195,13 @@ func TestMergeSettingsEmbeddedConfirmationAndPreservesDisabledFields(t *testing.
 		AlwaysConfirm:   true,
 		ConfirmTimeout:  "45s",
 		DefaultLifetime: "4h",
+		AuditLog:        true,
 		LogLevel:        "info",
 	})
 	if _, err := config.Validate(cfg, `C:\cfg.toml`, "", `C:\Users\tester`); err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Backend.AlwaysConfirm || cfg.Backend.ConfirmTimeout != "45s" || cfg.Backend.DefaultLifetime != "4h" {
+	if !cfg.Backend.AlwaysConfirm || !cfg.Backend.AuditLog || cfg.Backend.ConfirmTimeout != "45s" || cfg.Backend.DefaultLifetime != "4h" {
 		t.Fatalf("unexpected embedded settings: %+v", cfg.Backend)
 	}
 
@@ -214,12 +215,13 @@ func TestMergeSettingsEmbeddedConfirmationAndPreservesDisabledFields(t *testing.
 		AlwaysConfirm:   false,
 		ConfirmTimeout:  "invalid",
 		DefaultLifetime: "invalid",
+		AuditLog:        false,
 		LogLevel:        "info",
 	})
 	if _, err := config.Validate(cfg, `C:\cfg.toml`, "", `C:\Users\tester`); err != nil {
 		t.Fatalf("disabled embedded fields should not invalidate windows-openssh config: %v", err)
 	}
-	if cfg.Backend.ConfirmTimeout != "45s" || cfg.Backend.DefaultLifetime != "4h" {
+	if !cfg.Backend.AuditLog || cfg.Backend.ConfirmTimeout != "45s" || cfg.Backend.DefaultLifetime != "4h" {
 		t.Fatalf("expected embedded fields to be preserved, got %+v", cfg.Backend)
 	}
 }

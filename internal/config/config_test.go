@@ -130,12 +130,13 @@ func TestConfirmationAndLifetimeConfig(t *testing.T) {
 	cfg.Backend.AlwaysConfirm = true
 	cfg.Backend.ConfirmTimeout = "45s"
 	cfg.Backend.DefaultLifetime = "8h"
+	cfg.Backend.AuditLog = true
 	rt, err := Validate(cfg, `C:\cfg.toml`, `C:\logs`, `C:\Users\tester`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !rt.AlwaysConfirm {
-		t.Fatal("expected AlwaysConfirm=true")
+	if !rt.AlwaysConfirm || !rt.AuditLog {
+		t.Fatalf("expected AlwaysConfirm=true and AuditLog=true, got %+v", rt)
 	}
 	if rt.ConfirmTimeout != 45*time.Second {
 		t.Fatalf("confirm timeout = %s", rt.ConfirmTimeout)

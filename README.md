@@ -335,6 +335,11 @@ Logs are written under:
 %LOCALAPPDATA%\OmniSSHAgent\logs
 ```
 
+When `backend.audit_log = true` in `embedded` mode, metadata-only signing audit
+records are also written to `%LOCALAPPDATA%\OmniSSHAgent\logs\audit.jsonl`
+(rotated at 5 MiB, keeping up to 3 backups, protected by a DACL granting access
+only to `SYSTEM` and the current Windows user).
+
 See [testing and troubleshooting](docs/testing.md) for service checks, socket
 checks, Pageant conflicts, and log interpretation.
 
@@ -369,9 +374,13 @@ OmniSSHAgent does not provide a persistent key store.
 - With the embedded backend, loaded keys exist only in OmniSSHAgent process
   memory and are discarded on exit
 - Private-key paths and decryption passphrases are not persisted
-- SSH agent request and signing payloads are not written to logs
-- The embedded OpenSSH Named Pipe grants access only to SYSTEM and the current
-  Windows user
+- SSH agent request and signing payloads are not written to logs (the optional
+  embedded `audit.jsonl` records only timestamps, outcomes, key fingerprints and
+  algorithms, fixed action categories, and contextual caller process/lineage
+  metadata—never raw payloads, signatures, SSH usernames, arbitrary namespaces,
+  key comments, private keys, passphrases, or command lines)
+- The embedded OpenSSH Named Pipe and optional `audit.jsonl` grant access only
+  to `SYSTEM` and the current Windows user
 - The Cygwin-compatible TCP listener binds only to `127.0.0.1`
 - Cygwin connections require the socket descriptor nonce handshake
 - On exit, OmniSSHAgent leaves the descriptor and its `.owner` file in place
@@ -446,7 +455,8 @@ The current application does not provide:
 - Full configuration hot reload (interface, backend type, and log changes require a restart)
 - Automatic updates inside the application
 - Authenticode signing
-- Log retention or size-based cleanup
+- Log retention or size-based cleanup for application logs (only the optional
+  `audit.jsonl` rotates at 5 MiB / 3 backups)
 - Windows 10 support
 
 ## Related documentation
