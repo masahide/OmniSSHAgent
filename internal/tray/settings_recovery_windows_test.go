@@ -443,16 +443,19 @@ func TestSettingsRegistrationRollbackNotice(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "moved":
+				checkUnverifiedPolicy(t, d, err, "off in the running agent")
 				if err := os.Rename(path+".tmp", path); err != nil {
 					t.Fatal(err)
 				}
+				// Only a fresh read can establish the saved setting.
+				err = submitSettings(t, d, idApply, mbIconWarning)
 			}
 			want := "on in config.toml and off in the running agent"
 			if tc.running {
 				want = "off in config.toml and on in the running agent"
 			}
 			if !strings.Contains(err.Error(), want) {
-				t.Errorf("initial error omitted the inactive policy: %v", err)
+				t.Errorf("missing inactive policy after reading the file: %v", err)
 			}
 			check := func(wantRegistration bool) {
 				t.Helper()

@@ -471,16 +471,24 @@ func (t *Tray) policyNotice(cfg config.Config, verified bool) string {
 	running := t.running
 	t.mu.Unlock()
 	saved, err := config.Validate(cfg, t.configPath, "", os.Getenv("USERPROFILE"))
-	const unverified = "The saved signing policy could not be verified."
-	switch {
-	case err != nil:
-		return unverified
-	case sameKeyTarget(running, saved):
-		// The fallback can predate a concurrent save. Only a successful
-		// read can confirm agreement and clear the recovery path.
-		if !verified {
-			return unverified
+	// A fallback can predate a concurrent edit. Only a fresh, valid file
+	// can establish a difference or clear a pending recovery path.
+	if !verified || err != nil {
+		const unverified = "config.toml could not be verified."
+		switch running.BackendType {
+		case config.BackendEmbedded:
+			state := "off"
+			if running.AlwaysConfirm {
+				state = "on"
+			}
+			return unverified + " Always confirm is " + state + " in the running agent."
+		case config.BackendWindowsOpenSSH:
+			return unverified + " The running agent uses Windows OpenSSH."
 		}
+		return unverified
+	}
+	switch {
+	case sameKeyTarget(running, saved):
 		t.policyPending = false
 		t.policyRecovery = ""
 		return ""

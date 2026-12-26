@@ -39,8 +39,14 @@ checkbox can still show that choice even when Settings could not write
 the file, skipped the write or restored the editor's version.
 
 When a signing policy edit fails, Settings reports any difference between
-the saved and running policies in the error and in the dialog. The notice
-remains when you reopen Settings or submit an unchanged **Apply** or **OK**.
+the saved and running policies in the error and in the dialog. If Settings
+cannot verify `config.toml`, the controls may show outdated values. The
+notice still tells you whether the running embedded agent requires
+confirmation for every signature. Check the file and reopen Settings or
+use **Apply** to read it again.
+
+The notice remains while the policies differ, even if you reopen Settings
+or submit an unchanged **Apply** or **OK**.
 Changing only the log level or **Start with Windows** leaves the policy
 pending.
 
