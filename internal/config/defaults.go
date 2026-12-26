@@ -47,16 +47,19 @@ func CreateDefault(path string) (bool, error) {
 
 // Save atomically replaces path with cfg.
 func Save(path string, cfg Config) error {
-	_, err := save(path, cfg)
-	return err
+	data, err := encodeConfig(cfg)
+	if err != nil {
+		return err
+	}
+	return write(path, data)
 }
 
-func save(path string, cfg Config) ([]byte, error) {
+func encodeConfig(cfg Config) ([]byte, error) {
 	data, err := toml.Marshal(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("encode configuration: %w", err)
 	}
-	return data, write(path, data)
+	return data, nil
 }
 
 func write(path string, data []byte) error {

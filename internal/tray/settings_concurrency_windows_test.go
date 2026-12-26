@@ -3,6 +3,11 @@
 package tray
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -77,6 +82,202 @@ func TestSettingsBackendChangedWhileOpen(t *testing.T) {
 			}
 			checkSettingsMenu(t, d, true, false)
 			checkKeyGuard(t, d, errSavedTarget)
+		})
+	}
+}
+
+// A registration read can complete after an editor has already saved the file.
+func TestSettingsEditorSaveDuringApply(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		log, registration, fail bool
+	}{
+		{"log only", true, false, false},
+		{"registration only", false, true, false},
+		{"both", true, true, false},
+		{"registration fails", false, true, true},
+		{"both with rollback", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var registered bool
+			d, b := hiddenSettings(t, &registered)
+			path := d.tray.configPath
+			cfg, err := config.Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Backend.AlwaysConfirm, cfg.Backend.AuditLog = true, true
+			var editorFile []byte
+			autoStartEnabled = func() (bool, error) {
+				if editorFile == nil {
+					if err := config.Save(path, cfg); err != nil {
+						t.Fatal(err)
+					}
+					data, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					editorFile = append([]byte("# editor comment\r\n"), data...)
+					if err := os.WriteFile(path, editorFile, 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return registered, nil
+			}
+			var writes int
+			writeFailure := errors.New("registration failed")
+			setAutoStartEnabled = func(enabled bool) error {
+				writes++
+				if tc.fail {
+					return writeFailure
+				}
+				registered = enabled
+				return nil
+			}
+			if tc.log {
+				comboSelect(d.logLevel, 0)
+			}
+			setChecked(d.autoStart, tc.registration)
+			err = d.applyChanges()
+			if (tc.fail && !errors.Is(err, writeFailure)) || (!tc.fail && err != nil) {
+				t.Fatalf("Apply error = %v", err)
+			}
+			if tc.log && !tc.fail {
+				cfg.Logging.Level = "debug"
+			} else {
+				data, err := os.ReadFile(path)
+				if err != nil || !bytes.Equal(data, editorFile) {
+					t.Fatalf("editor bytes changed: %v", err)
+				}
+			}
+			if got, err := config.Load(path); err != nil || got != cfg {
+				t.Fatalf("lost editor settings: %+v, %v", got, err)
+			}
+			wantWrites := 0
+			if tc.registration {
+				wantWrites = 1
+			}
+			if writes != wantWrites || registered != (tc.registration && !tc.fail) || b.updates != 0 || d.tray.running.AlwaysConfirm || d.tray.running.AuditLog {
+				t.Fatalf("writes=%d registered=%v live updates=%d", writes, registered, b.updates)
+			}
+			if v := d.values(); v.AutoStart != registered || !v.AlwaysConfirm || !v.AuditLog || v.LogLevel != cfg.Logging.Level {
+				t.Fatalf("stale controls: %+v", v)
+			}
+			if entries, err := os.ReadDir(filepath.Dir(path)); err != nil || len(entries) != 1 {
+				t.Fatalf("unexpected files: %v, %v", entries, err)
+			}
+			checkSettingsMenu(t, d, true, registered)
+			checkKeyGuard(t, d, errSavedTarget)
+		})
+	}
+}
+
+func TestSettingsFileRefreshFailure(t *testing.T) {
+	registered := true
+	d, b := hiddenSettings(t, &registered)
+	path := d.tray.configPath
+	// Make the committed file unavailable only during the refresh.
+	setAutoStartEnabled = func(enabled bool) error {
+		if err := os.Rename(path, path+".saved"); err != nil {
+			t.Fatal(err)
+		}
+		registered = enabled
+		return nil
+	}
+	setChecked(d.pageant, false)
+	setChecked(d.autoStart, false)
+	setChecked(d.alwaysConfirm, true)
+	pending := d.values()
+	err := d.applyChanges()
+	var warning *settingsRefreshWarning
+	if !errors.As(err, &warning) || !errors.Is(err, os.ErrNotExist) ||
+		!strings.Contains(err.Error(), "Start with Windows was disabled") ||
+		!strings.Contains(err.Error(), "confirmation for every signature") {
+		t.Fatalf("missing post-save warning: %v", err)
+	}
+	if registered || d.values() != pending || d.loaded != pending || b.updates != 1 || !b.last.AlwaysConfirm {
+		t.Fatal("failed refresh did not preserve the committed values")
+	}
+	checkSettingsMenu(t, d, false, false)
+	if err := os.Rename(path+".saved", path); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.applyChanges(); err != nil || b.updates != 1 || !testRunningConfig(t, path).AlwaysConfirm {
+		t.Fatalf("unexpected retry result: %v", err)
+	}
+}
+
+func TestSettingsRegistrationReadFailure(t *testing.T) {
+	for _, failAt := range []int{1, 2, 3} {
+		t.Run(fmt.Sprintf("read %d", failAt), func(t *testing.T) {
+			var registered bool
+			d, b := hiddenSettings(t, &registered)
+			setChecked(d.alwaysConfirm, true)
+			if err := d.applyChanges(); err != nil {
+				t.Fatal(err)
+			}
+			var reads, writes int
+			readFailure := errors.New("temporary registration read failure")
+			autoStartEnabled = func() (bool, error) {
+				reads++
+				if reads == failAt {
+					return false, readFailure
+				}
+				return registered, nil
+			}
+			setAutoStartEnabled = func(enabled bool) error {
+				writes++
+				registered = enabled
+				return nil
+			}
+			setChecked(d.alwaysConfirm, false)
+			setChecked(d.autoStart, true)
+			pending := d.values()
+			err := d.applyChanges()
+			var warning *settingsRefreshWarning
+			if errors.As(err, &warning) != (failAt == 2) {
+				t.Fatalf("unexpected commit status on registration read %d: %v", failAt, err)
+			}
+			switch failAt {
+			case 1:
+				if !errors.Is(err, readFailure) || d.values() != pending || d.loaded == pending || writes != 0 || registered ||
+					b.updates != 1 || !d.tray.running.AlwaysConfirm || !testRunningConfig(t, d.tray.configPath).AlwaysConfirm {
+					t.Fatalf("pre-save error discarded pending changes or committed them: %v", err)
+				}
+				checkSettingsMenu(t, d, true, false)
+				if err := d.applyChanges(); err != nil {
+					t.Fatal(err)
+				}
+			case 2:
+				if !errors.Is(err, readFailure) || !strings.Contains(err.Error(), "saved") ||
+					!strings.Contains(err.Error(), "Start with Windows was enabled") ||
+					!strings.Contains(err.Error(), "running agent now requires confirmation only for keys") {
+					t.Fatalf("missing post-save warning: %v", err)
+				}
+			case 3:
+				if err != nil || reads != 2 {
+					t.Fatalf("tray re-read the registration: reads=%d err=%v", reads, err)
+				}
+			}
+			check := func() {
+				t.Helper()
+				if !registered || writes != 1 || b.updates != 2 || b.last.AlwaysConfirm || d.tray.running.AlwaysConfirm || testRunningConfig(t, d.tray.configPath).AlwaysConfirm ||
+					d.values() != pending || d.loaded != pending {
+					t.Fatalf("inconsistent Apply: controls=%+v registered=%v writes=%d updates=%d", d.values(), registered, writes, b.updates)
+				}
+				checkSettingsMenu(t, d, true, true)
+			}
+			check()
+			if failAt == 3 {
+				if err := d.applyChanges(); !errors.Is(err, readFailure) {
+					t.Fatalf("retry error = %v", err)
+				}
+				check()
+			}
+			if err := d.applyChanges(); err != nil {
+				t.Fatal(err)
+			}
+			check()
 		})
 	}
 }
