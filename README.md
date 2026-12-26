@@ -162,6 +162,10 @@ Administrator privileges are not required. The installer:
 - Creates a Start menu shortcut
 - Starts the notification-area application
 
+On Windows 11 on Arm, the installer selects the ARM64 release even when
+PowerShell runs under x86 or x64 emulation. If Windows cannot report the
+native architecture, the installer stops before downloading anything.
+
 Updates stop the installed agent, replace the executable and start the new
 version. In embedded mode, you will need to add your keys again after the
 restart.

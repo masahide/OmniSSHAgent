@@ -21,6 +21,27 @@ cancel a connected request with no reply, reopen the dialog, and dispatch
 Quit while another request is pending. The Cygwin tests replace or modify
 each file in a disposable socket pair and check contents and attributes.
 
+## Windows on Arm
+
+The Windows workflow runs Go tests, vet, console and GUI builds and installer
+integration on both `windows-latest` (x64) and `windows-11-arm` (Arm64).
+Each job checks the Go host and target, then offers the installer only the
+expected release asset and its checksum. The x64 job also cross-compiles
+the Arm64 executable.
+
+Run the production architecture selector without installing anything with
+`./scripts/test-installer-architecture.ps1 -ExpectedArchitecture arm64`
+on Windows on Arm. Use `amd64` on x64 Windows. The test checks the current
+host and simulates native Arm64, x86 and x64 shells on Arm64, native x64
+and x86 on x64, plus failed and unsupported detection. CI also runs this
+test from 32-bit Windows PowerShell on each host.
+
+Manual checks on an interactive Windows 11 Arm PC still include launching
+the installer from an emulated x64 shell, inspecting the tray and signature
+prompts, and using real Windows OpenSSH, PuTTY or WinSCP, and Git Bash clients
+with disposable keys. Use the Windows E2E steps below and record the client
+architecture and version.
+
 ## Windows E2E
 
 1. Start `ssh-agent`, add a disposable test key, and run OmniSSHAgent.

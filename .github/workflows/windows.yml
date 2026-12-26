@@ -10,7 +10,20 @@ permissions:
 
 jobs:
   test:
-    runs-on: windows-latest
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - check: test
+            runner: windows-latest
+            toolchain: x64
+            arch: amd64
+          - check: test (arm64)
+            runner: windows-11-arm
+            toolchain: arm64
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -18,10 +31,20 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: .go-version
+          architecture: ${{ matrix.toolchain }}
           cache: true
           cache-dependency-path: |
             go.sum
             scripts/releaseversion/go.sum
+      - name: Verify native Go host and target
+        shell: pwsh
+        run: |
+          $go = go env -json GOHOSTARCH GOARCH GOOS | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $go.GOOS -ne 'windows' -or
+              $go.GOHOSTARCH -ne '${{ matrix.arch }}' -or $go.GOARCH -ne '${{ matrix.arch }}') {
+            throw "Expected native Windows ${{ matrix.arch }} Go, got $($go.GOHOSTARCH) targeting $($go.GOOS)/$($go.GOARCH)"
+          }
+          go version
       - name: Check Go version, formatting, vet and tests
         shell: pwsh
         run: ./scripts/check-go.ps1
@@ -35,11 +58,17 @@ jobs:
       - name: Build windowsgui
         run: go build -trimpath -ldflags="-H=windowsgui" -o OmniSSHAgent.exe ./cmd/omnisshagent
       - name: Cross-compile Windows ARM64
+        if: matrix.arch == 'amd64'
         shell: pwsh
         run: |
           $env:GOOS = "windows"
           $env:GOARCH = "arm64"
           go build -trimpath -ldflags="-H=windowsgui" -o OmniSSHAgent-windows-arm64.exe ./cmd/omnisshagent
+      - name: Check installer from 32-bit Windows PowerShell
+        shell: pwsh
+        run: |
+          $x86 = Join-Path $env:WINDIR 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe'
+          & $x86 -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ./scripts/test-installer-architecture.ps1 -ExpectedArchitecture ${{ matrix.arch }}
       - name: Installer integration
         shell: pwsh
-        run: ./scripts/test-installer.ps1
+        run: ./scripts/test-installer.ps1 -ExpectedArchitecture ${{ matrix.arch }}

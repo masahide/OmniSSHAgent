@@ -14,13 +14,38 @@ $ProgressPreference = "SilentlyContinue"
 Set-StrictMode -Version Latest
 
 function Get-OmniSSHAgentReleaseArchitecture {
-    if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64" -or $env:PROCESSOR_ARCHITEW6432 -eq "ARM64") {
+    param([scriptblock]$QueryMachine = {
+        param([ref]$ProcessMachine, [ref]$NativeMachine)
+        if (-not ("OmniSSHAgent.MachineNativeMethods" -as [type])) {
+            Add-Type -Namespace "OmniSSHAgent" -Name "MachineNativeMethods" -MemberDefinition @"
+[System.Runtime.InteropServices.DllImport("kernel32.dll")]
+public static extern System.IntPtr GetCurrentProcess();
+[System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+public static extern bool IsWow64Process2(System.IntPtr process, out ushort processMachine, out ushort nativeMachine);
+"@
+        }
+        [OmniSSHAgent.MachineNativeMethods]::IsWow64Process2(
+            [OmniSSHAgent.MachineNativeMethods]::GetCurrentProcess(), $ProcessMachine, $NativeMachine
+        )
+    })
+
+    # Architecture environment variables can describe the emulated shell on Arm.
+    [uint16]$processMachine = 0
+    [uint16]$nativeMachine = 0
+    try {
+        if (-not (& $QueryMachine ([ref]$processMachine) ([ref]$nativeMachine))) {
+            throw "IsWow64Process2 failed."
+        }
+    } catch {
+        throw "Could not detect the native Windows architecture. $($_.Exception.Message)"
+    }
+    if ($nativeMachine -eq 0xAA64) { # IMAGE_FILE_MACHINE_ARM64
         return "arm64"
     }
-    if ([Environment]::Is64BitOperatingSystem) {
+    if ($nativeMachine -eq 0x8664) { # IMAGE_FILE_MACHINE_AMD64
         return "amd64"
     }
-    throw "OmniSSHAgent requires 64-bit Windows (x86-64 or ARM64)."
+    throw ("Unsupported Windows machine type 0x{0:X4}. OmniSSHAgent requires x64 or ARM64 Windows." -f $nativeMachine)
 }
 
 $releaseArchitecture = Get-OmniSSHAgentReleaseArchitecture

@@ -1,5 +1,8 @@
 [CmdletBinding()]
-param()
+param(
+    [ValidateSet("amd64", "arm64")]
+    [string]$ExpectedArchitecture
+)
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
@@ -7,6 +10,17 @@ Set-StrictMode -Version Latest
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 $installer = Join-Path $repositoryRoot "install.ps1"
 $uninstaller = Join-Path $repositoryRoot "uninstall.ps1"
+# The fixture must offer only the asset actually built by Go. CI also pins
+# the expected target for its runner independently of the installer.
+$releaseArchitecture = go env GOARCH
+if ($LASTEXITCODE -ne 0 -or $releaseArchitecture -notin @("amd64", "arm64")) {
+    throw "Installer integration requires Go targeting amd64 or arm64."
+}
+if ($ExpectedArchitecture -and $releaseArchitecture -ne $ExpectedArchitecture) {
+    throw "Expected Go to target '$ExpectedArchitecture', got '$releaseArchitecture'."
+}
+& (Join-Path $PSScriptRoot "test-installer-architecture.ps1") -ExpectedArchitecture $releaseArchitecture
+
 $testRoot = Join-Path ([IO.Path]::GetTempPath()) (
     "omnisshagent-installer-test-" + [Guid]::NewGuid().ToString("N")
 )
@@ -19,13 +33,6 @@ try {
     $latestDirectory = Join-Path $releaseRoot "latest\download"
     New-Item -ItemType Directory -Path $latestDirectory | Out-Null
 
-    if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64" -or $env:PROCESSOR_ARCHITEW6432 -eq "ARM64") {
-        $releaseArchitecture = "arm64"
-    } elseif ([Environment]::Is64BitOperatingSystem) {
-        $releaseArchitecture = "amd64"
-    } else {
-        throw "OmniSSHAgent installer tests require 64-bit Windows."
-    }
     $assetName = "OmniSSHAgent-windows-$releaseArchitecture.exe"
     $asset = Join-Path $latestDirectory $assetName
     Push-Location $repositoryRoot
