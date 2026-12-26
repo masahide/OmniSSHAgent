@@ -53,8 +53,11 @@ type AuditEvent struct {
 
 // ClassifySSHSigNamespace maps an arbitrary SSHSIG namespace to a small fixed
 // allowlist so arbitrary signing-derived strings are never written to disk.
+// Matching is exact, as in OpenSSH's verifier: only the literal "git" and
+// "file" labels get their own category; every other nonempty namespace is
+// reported as "other".
 func ClassifySSHSigNamespace(namespace string) string {
-	switch strings.ToLower(strings.TrimSpace(namespace)) {
+	switch namespace {
 	case "":
 		return ""
 	case "git":

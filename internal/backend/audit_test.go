@@ -6,6 +6,37 @@ import (
 	"testing"
 )
 
+func TestClassifySSHSigNamespaceExactMatch(t *testing.T) {
+	cases := map[string]string{
+		"":         "",
+		"git":      "git",
+		"file":     "file",
+		"other-ns": "other",
+		"Git":      "other",
+		"GIT":      "other",
+		"git ":     "other",
+		" git":     "other",
+		"FILE":     "other",
+		"File":     "other",
+		" file":    "other",
+		"file\n":   "other",
+		"git@host": "other",
+	}
+	for ns, want := range cases {
+		if got := ClassifySSHSigNamespace(ns); got != want {
+			t.Fatalf("ClassifySSHSigNamespace(%q)=%q, want %q", ns, got, want)
+		}
+		e := AuditEvent{Outcome: AuditAllowed, ActionKind: ActionSSHSig, ActionCategory: ns}
+		if got := e.Sanitize().ActionCategory; got != want {
+			t.Fatalf("persisted category for %q=%q, want %q", ns, got, want)
+		}
+	}
+	e := AuditEvent{Outcome: AuditAllowed, ActionKind: ActionSSHAuth, ActionCategory: "git"}
+	if got := e.Sanitize().ActionCategory; got != "" {
+		t.Fatalf("non-SSHSIG action kept category %q", got)
+	}
+}
+
 func TestAuditMetadataAllowlist(t *testing.T) {
 	const untrusted = "unrecognized-value"
 	e := AuditEvent{
